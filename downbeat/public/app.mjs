@@ -1,0 +1,891 @@
+import {Library} from './library.mjs'
+import {Transport} from './transport.mjs'
+import {loadBlood,scaleNote,pitchName,scales,pitchNames,render,euclidean,transpose,totalBars,sceneBars,duration} from './sequence.mjs'
+import {clip,step,createProject,defaults,serialize,validate,palette} from './model.mjs'
+import {bounce,decodeSample} from './audio/engine.mjs'
+import {importMidi,exportMidi,connectMidi} from './midi.mjs'
+import {esc,button as b,icon,tool,select,pad,colors,clamp,count,cap,control} from './ui.mjs'
+import {Display,$,$$,showControl} from './display.mjs'
+import * as view from './views.mjs'
+
+const blood = await loadBlood()
+const u = {
+  scene:1, lane:4, tab:'steps', rack:'sound', view:'session', index:2, page:0, octave:3,
+  take:null, midi:null, inputs:[], taps:[], clipboard:null,
+}
+const modal = $('#modal')
+const p = ()=>library.project
+const channel = ()=>p().tracks[u.lane]
+const scene = ()=>p().scenes[u.scene]
+const current = ()=>scene().clips[u.lane]
+const transport = new Transport(p, redraw, report)
+const display = new Display(blood,transport,u,p)
+const library = new Library({onStatus:status,onOpen:open,onNotice:notice,onError:report})
+const t = transport
+let saveState = 'Saved', noticeTimer
+
+function notice(message) {
+  clearTimeout(noticeTimer)
+  $('#notice').textContent = message
+  noticeTimer=setTimeout(()=>$('#notice').textContent='',4600)
+}
+
+function report(error) {
+  console.error(error)
+  if (!modal.open) return notice(error.message || String(error))
+  const message=$('#modal .error') || document.createElement('p')
+  message.className='error'
+  message.textContent=error.message || String(error)
+  modal.append(message)
+}
+
+function status(state=saveState) {
+  saveState=state
+  if (!$('#saving')) return
+  $('#saving').innerHTML = '<i></i>'+esc(state)+' · v'+library.record.revision
+  $('#saving').classList.toggle('warn',state==='Unsaved')
+  $('#project-name').textContent = p().name
+  $('[data-do=undo]').disabled=!library.undo.length
+  $('[data-do=redo]').disabled=!library.redo.length
+}
+
+function open(live=false) {
+  if (modal.open) modal.close()
+  if (!live) {
+    t.stop(true)
+    const hasGroove=p().scenes[1].clips.some(c=>c.steps.some(Boolean))
+    u.scene=hasGroove?1:0
+    u.lane=hasGroove?4:0
+    u.tab='steps'
+    u.rack='sound'
+    u.page=u.index=0
+    t.reset(u.scene)
+    t.mode='session'
+    u.view='session'
+    focusClip()
+  }
+  t.update(true)
+  redraw()
+  t.preparing?.then(()=>display.wave()).catch(report)
+}
+
+function focusClip() {
+  const idx=current().steps.findIndex(Boolean)
+  u.index=Math.max(0,idx)
+  u.page=Math.floor(u.index/16)
+  u.octave=clamp(Math.floor((current().steps[u.index]?.notes[0]??channel().note)/12)-1,0,7)
+  if (u.tab==='slices' && !channel().sample) u.tab='steps'
+}
+
+function redraw() {
+  if (!library.record) return
+  const piano=$('.piano')?.parentElement
+  const rollY=piano?.scrollTop
+  const deckScroll=$('#deck').scrollLeft
+  const partsY=$('.parts')?.scrollTop
+  u.index=clamp(u.index,0,current().length-1)
+  u.page=clamp(u.page,0,Math.ceil(current().length/16)-1)
+  document.title=p().name+' · Downbeat'
+  $('#top').innerHTML=view.top(p(),t,library)
+  status()
+  $('#toolbar').innerHTML=view.toolbar(p(),t,u)
+  const modes={session:view.matrix,song:view.arrangement,mixer:view.mixer,fx:view.performance}
+  $('#deck').innerHTML=modes[u.view](p(),t,u)
+  $('#deck').scrollLeft=deckScroll
+  if ($('.parts')) $('.parts').scrollTop=partsY||0
+  $('#editor').innerHTML=view.editor(p(),u,t)
+  if ($('.piano')) $('.piano').parentElement.scrollTop=rollY??190
+  $('#inspector').innerHTML=view.inspector(p(),u)
+  $('#status').innerHTML=`<i class="status-dot"></i><span>Blood</span><span class="desktop">/</span>
+    <div class="desktop">${t.context?t.context.sampleRate/1000+' kHz':'Audio ready'}</div>
+    <div class="spacer"></div><div class="desktop">Space to play · 1–8 for pads · Right-click a step to edit</div>
+    <div class="spacer"></div>${b('midi','Connect MIDI input',icon('keys')+(u.midi?'MIDI · '+u.inputs.length:'MIDI'),u.midi?'lit':'')}${tool('help','Keyboard shortcuts','command', '',13)}`
+  display.refresh()
+}
+
+function edit(change, {samples=false, group=null, draw=true}={}) {
+  library.edit(change,group)
+  t.update(samples)
+  if (draw) redraw()
+}
+
+function pick(s,l) {
+  u.lane=l
+  u.scene=s
+  focusClip()
+}
+
+function selectTrack(lane) {
+  pick(u.scene,lane)
+  redraw()
+}
+
+function launch(s,l=null) {
+  pick(s,l??u.lane)
+  if (l!==null && !current().steps.some(Boolean)) {
+    redraw()
+    if (t.playing) return t.launch(s,l)
+    t.slots[l]=t.visible.slots[l]=s
+    display.frame=null
+    return
+  }
+  return t.launch(s,l)
+}
+
+function sound(notes=[channel().note],velocity=.86,gate=3,slice=undefined,lane=u.lane) {
+  return t.trigger(lane,notes,velocity,gate,slice).catch(report)
+}
+
+async function perform(lane,note,velocity=.86,slice) {
+  const gate=slice===undefined ? 2 : 8
+  const notes=[note]
+  if (t.playing && t.recording) {
+    const target=t.recordingPosition(lane)
+    if (target) {
+      const {scene:s,index}=target
+      edit(project=>{
+        const steps=project.scenes[s].clips[lane].steps
+        const existing=steps[index]
+        const pitches=slice===undefined && existing ? [...new Set([note,...existing.notes])].slice(0,6) : notes
+        steps[index]=step(pitches,{gate,velocity:Math.max(velocity,.01),...(slice===undefined?{}:{slice})})
+      })
+    }
+  }
+  await sound(notes,velocity,gate,slice,lane)
+}
+
+function toggleStep(n,note) {
+  if (n>=current().length) return
+  u.index=n
+  edit(()=>{
+    const steps=current().steps
+    const s=steps[n]
+    if (note===undefined) steps[n]=s?null:step(channel().note)
+    else if (!s) steps[n]=step(note)
+    else if (s.notes.includes(note)) {
+      s.notes=s.notes.filter(x=>x!==note)
+      if (!s.notes.length) steps[n]=null
+    } else {
+      if (s.notes.length>=6) throw new Error('This step already has six notes.')
+      s.notes.push(note)
+    }
+  })
+  const s=current().steps[n]
+  if (s && !t.playing) sound(s.notes,s.velocity,s.gate,s.slice)
+}
+
+function resize(length,double=false) {
+  edit(()=>{
+    const c=current()
+    c.steps=double?[...c.steps,...structuredClone(c.steps)]:Array.from({length},(_,i)=>c.steps[i]??null)
+    c.length=length
+  })
+}
+
+function viewMode(mode) {
+  const next=mode==='song'?'song':mode==='session'?'session':t.mode
+  if (t.mode!==next) {
+    const resume=t.playing
+    t.stop(true)
+    t.startTick=0
+    t.mode=next
+    if (resume) t.play().catch(report)
+  }
+  u.view=mode
+  redraw()
+}
+
+function partEdit(fn) {
+  edit(project=>{
+    fn(project.arrangement)
+    if (project.arrangement.length>64 || totalBars(project)>256) throw new Error('Maximum 64 sections and 256 bars')
+  })
+  if (t.startTick>=totalBars(p())*16) t.startTick=0
+}
+
+function onChange(input) {
+  const [key,arg]=input.dataset.change.split(':')
+  const value=input.value
+  const n=input.type==='number'? Math.round(clamp(Number(value),Number(input.min),Number(input.max))) : Number(value)
+  if (key==='bpm') return edit(project=>project.bpm=n)
+  if (key==='length') return resize(n)
+  if (key==='quantum') { t.quantum=n; return }
+  if (key==='bars') return partEdit(items=>items[arg].bars=n)
+  if (key==='section') return partEdit(items=>items[arg].scene=n)
+  if (key==='bus') return edit(project=>project.tracks[arg].bus=value)
+  if (key==='voice') {
+    u.rack=value==='sample'?'sample':'sound'
+    edit(()=>{
+      const v=channel()
+      v.voice=value
+      v.note=defaults[value][0]
+      v.attack=value==='pad'?.12:0
+      v.decay=defaults[value][1]
+    },{samples:true})
+    if (!t.playing) sound()
+  }
+}
+
+function tap() {
+  const now=performance.now()
+  if (now-u.taps.at(-1)>1500) u.taps=[]
+  u.taps.push(now)
+  u.taps=u.taps.slice(-7)
+  if (u.taps.length<2) return notice('Tap again to set the tempo')
+  edit(project=>project.bpm=clamp(Math.round(60000*(u.taps.length-1)/(now-u.taps[0])),60,200))
+}
+
+function record() {
+  t.recording=!t.recording
+  redraw()
+  if (t.recording && !t.playing) return t.play()
+}
+
+function clipMenu() {
+  dialog('Clip tools',`<p>${esc(channel().name)} · ${esc(scene().name)} · ${current().length} steps</p>
+    <div class="grid">${[
+      ['copy','Copy clip'],['paste','Paste clip'],['rotate:-1','Rotate left'],['rotate:1','Rotate right'],
+      ['shift:-12','Octave down'],['shift:12','Octave up'],['shift:-1','Semitone down'],['shift:1','Semitone up'],
+      ['reverseClip','Reverse steps'],['humanize','Humanize'],['generate','Generate rhythm'],['clear','Clear clip'],
+    ].map(([k,label])=>b(k,label,label,'solid',k==='paste'&&!u.clipboard?'disabled':'')).join('')}</div>
+    <p>Drag a clip onto another pad to copy it. Shift-click a pad to edit without launching.</p>`)
+}
+
+function dialog(title,html) {
+  modal.innerHTML=`<div class="row dialog-title"><h2>${esc(title)}</h2>${tool('close','Close','x')}</div>
+    <div class="dialog-body">${html}</div>`
+  modal.style.setProperty('--c',colors[u.lane])
+  if (!modal.open) modal.showModal()
+  for (const input of $$('#modal [data-field]')) showControl(input)
+}
+
+const field=(label,name,value,max=24,min=null)=>`<label class="field">${esc(label)}<input id="${name}" value="${esc(value)}" ${min===null?'maxlength="'+max+'"':'type="number" min="'+min+'" max="'+max+'"'}></label>`
+const apply=(action,label='Apply')=>b(action,label,label,'primary')
+const choice=(id,label,items,value)=>`<div class="row"><span>${label}</span>${select(id,label,items,value)}</div>`
+const read=id=>$('[data-change="'+id+'"]').value
+const integer=id=>{
+  const input=$('#'+id)
+  if (!input.value || !input.validity.valid) throw new Error('Choose a whole number from '+input.min+' to '+input.max)
+  return Number(input.value)
+}
+
+function detail(n) {
+  u.index=n
+  const source=current().steps[n]
+  u.draft=structuredClone(source||step(channel().note))
+  showDetail()
+}
+
+function showDetail() {
+  const s=u.draft
+  dialog('Step '+pad(u.index+1),`
+    <div class="row">${s.notes.map((v,i)=>b('removeNote:'+i,'Remove '+pitchName(v),pitchName(v)+icon('x',12),'solid',s.notes.length<=1?'disabled':'')).join('')}
+    <div class="spacer"></div>${tool('previewStep','Preview chord','play','lit')}</div>
+    <div class="row">${select('pitch','Pitch',Array.from({length:128},(_,i)=>[i,pitchName(i)]),s.notes[0])}
+      ${b('replaceNote','Set note','Set','solid')}${b('addNote','Add pitch to chord','Add','solid')}
+      ${b('triad','Build triad in key','Triad','solid')}</div>
+    ${['velocity','gate','chance','repeat','shift'].map(k=>control('draft',k,s[k],'horizontal')).join('')}
+    <div class="row">${b('lock','Set or release cutoff automation',s.cutoff===undefined?'Lock filter':'Unlock filter',s.cutoff===undefined?'solid':'lit')}
+    ${s.cutoff!==undefined?control('draft','cutoff',s.cutoff,'horizontal'):''}</div>
+    ${channel().sample?choice('sliceIndex','Slice',[[-1,'Full sample'],...Array.from({length:16},(_,i)=>[i,pad(i+1)])],s.slice??-1):''}
+    <p>Length and nudge use sixteenth notes. Chance rolls once per step before any repeats.</p>
+    <div class="row">${b('erase','Erase step',icon('trash')+'Erase','solid')}<div class="spacer"></div>${apply('saveStep','Save step')}</div>`)
+}
+
+function generator() {
+  u.generate={density:Math.min(current().length,current().steps.filter(Boolean).length||4),rotation:0}
+  dialog('Euclidean rhythm',`
+    <p>Spread hits evenly across the ${current().length} steps of this clip. Rotation shifts the first accent.</p>
+    ${field('Hits','hits',u.generate.density,current().length,1)}
+    ${field('Rotate','rotation',0,current().length-1,0)}
+    <div class="pattern"></div>
+    ${choice('pitchShape','Notes',[['root','Track note'],['arp','Rising arpeggio'],['chord','Triads in key'],['slice','Sequential slices']],'root')}
+    ${apply('usePattern','Replace clip')}`)
+  showPattern()
+}
+
+function showPattern() {
+  const hits=clamp(Number($('#hits').value),1,current().length)
+  const pattern=euclidean(current().length,hits,Number($('#rotation').value))
+  $('.pattern').innerHTML=pattern.map(on=>'<i class="'+(on?'on':'')+'"></i>').join('')
+  return pattern
+}
+
+function usePattern() {
+  integer('hits'); integer('rotation')
+  const shape=read('pitchShape')
+  if (shape==='slice' && !channel().sample) throw new Error('Load a sample on this track first.')
+  let hit=0
+  const steps=showPattern().map((on,i)=>{
+    if (!on) return null
+    const degree=[0,2,4,6][hit%4]
+    const notes=shape==='arp'?scaleNote(p(),degree,u.octave):
+      shape==='chord'?[0,2,4].map(n=>scaleNote(p(),degree+n,u.octave)):channel().note
+    const options={velocity:i%4===0?.93:.72}
+    if (shape==='slice') options.slice=hit%16
+    hit++
+    return step(notes,options)
+  })
+  edit(()=>current().steps=steps)
+  modal.close()
+}
+
+async function projects() {
+  const list=await library.list()
+  dialog('Projects',`
+    <div class="grid">
+      ${apply('new','New project')}${b('import','Import project or MIDI',icon('upload')+'Import','solid')}
+      ${b('rename','Rename','Rename','solid')}${b('saveCopy','Save as','Save as…','solid')}
+    </div>
+    <div class="row"><h3>Saved on this computer</h3><div class="spacer"></div>${b('history','Revision history',icon('clock')+'History','solid')}</div>
+    <div class="list">${list.map(item=>b('open:'+item.id,item.name,esc(item.name)+'<small>v'+item.revision+' · '+new Date(item.updatedAt).toLocaleString()+' · '+(item.source==='agent'?'MCP':'Studio')+'</small>',item.id===library.record.id?'current':'')).join('')}</div>
+    <p>Edits save automatically. Export a project file for a portable copy with samples.</p>`)
+}
+
+async function revisions() {
+  await library.flush()
+  const items=await library.history()
+  dialog('Revision history',`<p>Choose a revision to restore it as a new edit. You can undo this action.</p>
+    <div class="list">${items.map(item=>b('restore:'+item.revision,'Restore revision '+item.revision,'v'+item.revision+' · '+esc(item.name)+'<small>'+new Date(item.updatedAt).toLocaleString()+' · '+(item.source==='agent'?'MCP':'Studio')+'</small>',item.revision===library.record.revision?'current':'',item.revision===library.record.revision?'disabled':'')).join('')}</div>`)
+}
+
+function newProject() {
+  const kinds={empty:'Start with eight blank tracks',pulse:'Driving house',fracture:'Broken electronic beats',haze:'Melodic house',echo:'Swing and syncopation'}
+  dialog('New project',`<div class="grid">${Object.entries(kinds).map(([key,desc],i)=>{
+    const [name,bpm]=palette[key]
+    return b('newProject:'+key,name,'<strong>'+(i?name:'Blank project')+'</strong><span>'+desc+(i?' · '+bpm+' BPM':'')+'</span>','solid template',`style="--c:${colors[i+2]}"`)
+  }).join('')}</div><p>Every template opens in a new project. Your existing mix stays in Projects.</p>`)
+}
+
+function agent() {
+  dialog('Production assistant',`
+    <p>Connect an MCP client to this computer’s project library. Run this from the repository root to register with Codex.</p>
+    <pre>codex mcp add downbeat -- node "$PWD/downbeat/mcp.mjs"</pre>
+    <h3>Current project · v${library.record.revision}</h3>
+    <pre id="context">Use Downbeat to inspect “${esc(p().name)}” (ID ${library.record.id}). Review the arrangement. Propose a variation on the ${esc(scene().name)} section, preview its timing, then save it as a new project.</pre>
+    ${b('copyPrompt','Copy agent prompt',icon('copy')+'Copy prompt','solid')}
+    <p>Agents can read and revise your local projects. Saved edits appear here automatically. Restore previous versions in Projects → History.</p>`)
+}
+
+function help() {
+  dialog('Playing Downbeat',`
+    <p>Click a scene to launch the whole row. Click a colored pad to swap just one track at the launch boundary. Shift-click to select silently. Drag a pad to copy its clip.</p>
+    <p>In Steps, click a pad to toggle a hit. Click its number or right-click for pitch, chords, length, repeats, chance and filter locks. Drag the bars below for velocity.</p>
+    <p>Arrange plays the song from left to right. Mixer and Perform keep the current playback mode. Record overdubs your keyboard, pads or MIDI onto playing clips.</p>
+    ${[['Space','Play / stop'],['1–8','Trigger a track'],['A W S E D…','Play the selected scale'],['R','Arm or disarm overdub'],['Shift + 1–8','Launch a scene'],['Z / X','Octave down / up'],['⌘ / Ctrl Z','Undo · Shift to redo'],['⌘ / Ctrl S','Save'],['?','This guide']].map(([a,b])=>'<div class="row"><kbd>'+a+'</kbd><div class="spacer"></div>'+b+'</div>').join('')}
+    <p>Drag knobs vertically or use arrow keys. Double-click to reset. Drop an audio file on the desired track to start slicing.</p>`)
+}
+
+function exportDialog() {
+  const bars=totalBars(p())
+  dialog('Export',`
+    ${choice('format','Format',[['wav','Stereo WAV'],['midi','MIDI file'],['json','Project with samples']],'wav')}
+    <div class="dialog-body" id="scope-options">
+      ${choice('range','Range',[['song','Song · '+bars+' bars · '+view.timecode(bars*240/p().bpm)],['scene',scene().name+' · '+sceneBars(p(),u.scene)+' bars']],'song')}
+      <div class="dialog-body" id="audio-options">
+        ${choice('stem','Source',[[-1,'Master'],...p().tracks.map((v,i)=>[i,'Stem · '+v.name])],-1)}
+        ${choice('rate','Sample rate',[[44100,'44.1 kHz'],[48000,'48 kHz']],44100)}
+        ${choice('bits','Bit depth',[[16,'16 bit'],[24,'24 bit']],24)}
+        ${choice('tail','Effect tails',[[0,'None · seamless length'],[2,'2 seconds'],[5,'5 seconds']],2)}
+      </div>
+    </div>
+    <p id="export-info">Offline mix with track effects and the master chain. Choose a single stem for isolated audio.</p>
+    ${apply('download','Export WAV')}`)
+}
+
+function updateExport() {
+  const format=read('format')
+  $('#scope-options').hidden=format==='json'
+  $('#audio-options').hidden=format!=='wav'
+  $('#export-info').textContent={
+    wav:'Offline mix with track effects and the master chain. Choose a single stem for isolated audio.',
+    json:'The complete editable project, with every pattern, mixer setting and imported sample.',
+    midi:'Notes, pitch, timing and velocity for a DAW. Samples and instrument sounds stay in the project.',
+  }[format]
+  $('[data-do=download]').textContent='Export '+format.toUpperCase()
+}
+
+function download(blob,name) {
+  const url=URL.createObjectURL(blob)
+  const a=document.createElement('a')
+  a.href=url
+  a.download=name.replace(/[^a-zA-Z0-9._ -]/g,'_')
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(url),30000)
+}
+
+async function saveFile() {
+  const project=validate(p())
+  const format=read('format')
+  const scene=read('range')==='song'?null:u.scene
+  const prefix=project.name+(scene===null?'':' - '+project.scenes[scene].name)
+  const action=$('[data-do=download]')
+  if (format==='json') download(new Blob([serialize(project)],{type:'application/json'}),project.name+'.downbeat.json')
+  else {
+    const {events,seconds}=render(project,scene)
+    if (!events.length) throw new Error('The selected range has no notes yet.')
+    if (format==='midi') {
+      const score=scene===null?project:{...project,arrangement:[{scene,bars:sceneBars(project,scene)}]}
+      download(new Blob([exportMidi(score,events,seconds)],{type:'audio/midi'}),prefix+'.mid')
+    } else {
+      const lane=Number(read('stem')), stem=lane<0?null:lane
+      const output=prefix+(stem===null?'':' - '+project.tracks[stem].name)+'.wav'
+      action.textContent='Rendering…'
+      action.disabled=true
+      try {
+        const blob=await bounce(blood,project,events,seconds,{stem,tail:+read('tail'),rate:+read('rate'),bits:+read('bits')})
+        download(blob,output)
+      } finally {
+        action.disabled=false
+        action.textContent='Export WAV'
+      }
+    }
+  }
+  if (action.isConnected) modal.close()
+}
+
+async function importFile(file) {
+  if (file.size>16*1024*1024) throw new Error('File exceeds 16 MiB')
+  if (/\.midi?$/i.test(file.name)) {
+    const result=importMidi(new Uint8Array(await file.arrayBuffer()),file.name.replace(/\.midi?$/i,''))
+    await library.create(result.project)
+    if (result.warnings.length) dialog('MIDI import',result.warnings.map(w=>'<p>'+esc(w)+'</p>').join(''))
+  } else {
+    await library.create(validate(JSON.parse(await file.text())))
+  }
+}
+
+async function sampleFile(file,lane) {
+  if (!file) return
+  if (file.size>4.49*1024*1024) throw new Error('Use a sample below 4.49 MiB')
+  const id=library.record.id
+  const enabled=t.enable()
+  const data=await new Promise((resolve,reject)=>{
+    const reader=new FileReader()
+    reader.onload=()=>resolve(reader.result.replace(/^data:[^;]*;/,'data:audio/'+(file.type.split('/')[1]||'wav')+';'))
+    reader.onerror=()=>reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+  await enabled
+  const buffer=await decodeSample(t.context,data)
+  if (id!==library.record.id) throw new Error('Project changed during import')
+  u.lane=lane
+  u.rack='sample'
+  edit(project=>{
+    const v=project.tracks[lane]
+    v.sample={data,name:file.name.slice(0,100),start:0,end:1,root:v.note,reverse:false}
+    v.voice='sample'
+    validate(project)
+  },{samples:true})
+  await t.preparing
+  display.wave()
+  notice('Sample loaded · '+buffer.duration.toFixed(2)+' s')
+}
+
+async function connect() {
+  if (u.midi) {
+    u.midi()
+    u.midi=null
+    u.inputs=[]
+    redraw()
+    return
+  }
+  await t.enable()
+  u.midi=await connectMidi(({note,velocity,off})=>{
+    if (!off) perform(u.lane,note,velocity).catch(report)
+  },({inputs})=>{
+    u.inputs=inputs
+    notice(inputs.length?'Connected · '+inputs.join(', '):'MIDI enabled · waiting for an input')
+    redraw()
+  })
+  redraw()
+}
+
+async function finishTake(rec) {
+  const name=u.takeName
+  u.take=null
+  redraw()
+  const blob=await rec.stop()
+  download(blob,name+' - live.wav')
+}
+
+async function capture() {
+  if (u.take) return finishTake(u.take)
+  const engine=await t.enable()
+  u.takeName=p().name
+  u.take=await engine.record({
+    onLimit:rec=>finishTake(rec).catch(report),
+    onError:err=>{ u.take=null; redraw(); report(err) },
+  })
+  redraw()
+}
+
+function named(action,title,value,max=24) {
+  dialog(title,field('Name','name',value,max)+apply(action))
+  $('#name').select()
+}
+
+function validName() {
+  const value=$('#name').value.trim()
+  if (!value || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Choose a name with printable characters.')
+  return value
+}
+
+function sceneMenu(i) {
+  u.scene=i
+  focusClip()
+  redraw()
+  dialog('Scene settings',field('Name','name',scene().name)+apply('renameScene')+
+    choice('destination','Copy to',p().scenes.flatMap((s,n)=>n===i?[]:[[n,s.name]]), (i+1)%8)+
+    b('copyScene','Copy scene','Replace destination clips','solid')+
+    b('appendCurrent','Add to song','Append 4 bars to song','solid'))
+}
+
+function keyMenu() {
+  dialog('Key and scale',choice('root','Tonic',pitchNames.map((n,i)=>[i,n]),p().root)+
+    choice('scale','Scale',scales,p().scale)+
+    '<p>The scale guides Keys, the piano roll, chord building and generation. Existing notes stay where you played them.</p>'+
+    apply('saveKey'))
+}
+
+function trackMenu() {
+  dialog('Track settings',field('Name','name',channel().name)+
+    choice('base','Default note',Array.from({length:128},(_,i)=>[i,pitchName(i)]),channel().note)+
+    choice('bus','Crossfader',['THRU','A','B'],channel().bus)+apply('saveTrack'))
+}
+
+async function act(action,event={}) {
+  const [key,arg,more]=action.split(':')
+  const i=Number(arg),j=Number(more)
+  switch(key) {
+    case 'play': return (t.playing||t.starting)?t.stop():t.play()
+    case 'rewind': return t.seek()
+    case 'record': return record()
+    case 'capture': return capture()
+    case 'tap': return tap()
+    case 'metronome': t.metronome=!t.metronome; return redraw()
+    case 'loop': t.loop=!t.loop; return redraw()
+    case 'view': return viewMode(arg)
+    case 'midi': return connect()
+    case 'help': return help()
+    case 'projects': return projects()
+    case 'agent': return agent()
+    case 'copyPrompt':
+      await navigator.clipboard.writeText($('#context').textContent)
+      $('[data-do=copyPrompt]').textContent='Copied'
+      return
+    case 'undo': return library.travel()
+    case 'redo': return library.travel(true)
+    case 'save': await library.flush(); return notice('Saved · revision '+library.record.revision)
+    case 'open': return library.open(arg)
+    case 'new': return newProject()
+    case 'newProject': return library.create(createProject(arg))
+    case 'rename': return named('projectName','Rename project',p().name,64)
+    case 'saveCopy': return named('copyProject','Save as',p().name.slice(0,55)+' copy',64)
+    case 'projectName': edit(project=>project.name=validName()); break
+    case 'copyProject': return library.create({...p(),name:validName()})
+    case 'history': return revisions()
+    case 'restore': return library.restore(i)
+    case 'import': return $('#file').click()
+    case 'export': return exportDialog()
+    case 'download': return saveFile()
+    case 'close': break
+    case 'key': return keyMenu()
+    case 'saveKey': edit(project=>{project.root=+read('root'); project.scale=read('scale')}); break
+    case 'sceneMenu': return sceneMenu(arg===undefined?u.scene:i)
+    case 'renameScene': edit(()=>scene().name=validName()); break
+    case 'copyScene': edit(project=>project.scenes[read('destination')].clips=structuredClone(scene().clips)); break
+    case 'appendCurrent': partEdit(a=>a.push({scene:u.scene,bars:4})); notice('Added four bars to the song'); break
+    case 'scene': return launch(i)
+    case 'clip':
+      if (event.shiftKey) { pick(i,j); return redraw() }
+      return launch(i,j)
+    case 'track': return selectTrack(i)
+    case 'lane': return selectTrack((u.lane+i+8)%8)
+    case 'trackMenu': return trackMenu()
+    case 'saveTrack': edit(()=>{channel().name=validName(); channel().note=+read('base'); channel().bus=read('bus')}); break
+    case 'mute': case 'solo': return edit(project=>project.tracks[i][key]=!project.tracks[i][key])
+    case 'rack': u.rack=arg; return redraw()
+    case 'audition': return sound([channel().note],.85,channel().voice==='sample'?64:3)
+    case 'loadSample': return $('#sample').click()
+    case 'reverse': return edit(()=>channel().sample.reverse=!channel().sample.reverse)
+    case 'chop':
+      edit(()=>{channel().voice='sample'; u.tab='slices'},{samples:true})
+      return
+    case 'dropSample':
+      u.tab='steps'
+      return edit(()=>{delete channel().sample; channel().voice='keys'},{samples:true})
+    case 'append':
+      return dialog('Add section',choice('insert','Scene',p().scenes.map((s,n)=>[n,s.name]),u.scene)+
+        field('Bars','newBars',4,32,1)+apply('insert','Append'))
+    case 'insert': partEdit(a=>a.push({scene:+read('insert'),bars:integer('newBars')})); break
+    case 'seek':
+      pick(p().arrangement[i].scene,u.lane)
+      t.seek(i)
+      if (!t.playing) await t.play()
+      return
+    case 'move': return partEdit(a=>{[a[i],a[i+j]]=[a[i+j],a[i]]})
+    case 'duplicate': return partEdit(a=>a.splice(i+1,0,{...a[i]}))
+    case 'remove': return partEdit(a=>a.splice(i,1))
+    case 'fxReset': return edit(project=>Object.assign(project.master,{filter:0,drive:0,pump:0,crossfade:0,delay:.42,reverb:.46}))
+    case 'hit': return perform(i,p().tracks[i].note)
+    case 'slice': return perform(u.lane,channel().sample.root,.9,i)
+    case 'keypad': return perform(u.lane,scaleNote(p(),i,u.octave))
+    case 'tab': u.tab=arg; return redraw()
+    case 'octave': u.octave=clamp(u.octave+i,0,7); return redraw()
+    case 'page': u.page+=i; u.index=u.page*16; return redraw()
+    case 'double': return resize(current().length*2,true)
+    case 'step': return toggleStep(i)
+    case 'piano': return toggleStep(i,j)
+    case 'detail': return detail(i)
+    case 'removeNote': u.draft.notes.splice(i,1); return showDetail()
+    case 'previewStep': return sound(u.draft.notes,u.draft.velocity,u.draft.gate,u.draft.slice)
+    case 'replaceNote': u.draft.notes=[+read('pitch')]; return showDetail()
+    case 'addNote':
+      if (u.draft.notes.length>=6) throw new Error('A chord can have six notes.')
+      if (!u.draft.notes.includes(+read('pitch'))) u.draft.notes.push(+read('pitch'))
+      return showDetail()
+    case 'triad': {
+      const target=+read('pitch')
+      const base=Math.floor(target/12)-1
+      let degree=-12
+      while (degree<24 && scaleNote(p(),degree,base)<target) degree++
+      u.draft.notes=[...new Set([0,2,4].map(v=>scaleNote(p(),degree+v,base)))]
+      sound(u.draft.notes)
+      return showDetail()
+    }
+    case 'lock':
+      if (u.draft.cutoff!==undefined) delete u.draft.cutoff
+      else u.draft.cutoff=channel().cutoff
+      return showDetail()
+    case 'saveStep': edit(()=>current().steps[u.index]=u.draft); break
+    case 'erase': edit(()=>current().steps[u.index]=null); break
+    case 'clipMenu': return clipMenu()
+    case 'copy': u.clipboard=structuredClone(current()); notice('Clip copied'); break
+    case 'paste': edit(()=>scene().clips[u.lane]=structuredClone(u.clipboard)); break
+    case 'clear': edit(()=>current().steps.fill(null)); break
+    case 'shift': edit(()=>scene().clips[u.lane]=transpose(current(),i)); break
+    case 'rotate': edit(()=>{
+      const a=current().steps
+      if (i>0) a.unshift(a.pop())
+      else a.push(a.shift())
+    }); break
+    case 'reverseClip': edit(()=>current().steps.reverse()); break
+    case 'humanize': edit(()=>{
+      for (const s of current().steps) if (s) {
+        s.velocity=clamp(s.velocity+Math.random()*.12-.06,.01,1)
+        s.shift=clamp(s.shift+Math.random()*.1-.05,-.45,.45)
+      }
+    }); break
+    case 'generate': return generator()
+    case 'usePattern': return usePattern()
+    default: return
+  }
+  modal.close()
+}
+
+function setValue(input) {
+  const [section,key]=input.dataset.field.split('.')
+  const value=Number(input.value)
+  if (section==='draft') u.draft[key]=value
+  else {
+    const obj=section==='master'?p().master:section==='project'?p():section==='sample'?channel().sample:
+      section.startsWith('step')?current().steps[+section.slice(4)]:p().tracks[section]
+    if (!obj) return
+    if (key==='start' && value>=obj.end || key==='end' && value<=obj.start) {
+      input.value=obj[key]
+      return
+    }
+    edit(()=>obj[key]=value,{group:input,draw:false})
+    if (section==='sample' || ['attack','decay','tone','tune'].includes(key)) display.wave()
+    if (section.startsWith('step')) updatePad()
+    for (const other of $$('[data-field="'+input.dataset.field+'"]')) {
+      if (other===input) continue
+      other.value=value
+      showControl(other)
+    }
+    if ($('.xy i')) {
+      $('.xy i').style.left=(p().master.filter+1)*50+'%'
+      $('.xy i').style.bottom=p().master.delay/.9*100+'%'
+    }
+  }
+  showControl(input)
+}
+
+function updatePad() {
+  const el=$('[data-pad="'+u.scene+'.'+u.lane+'"] svg')
+  if (el) el.outerHTML=view.miniature(current(),Object.keys(defaults).indexOf(channel().voice)<7)
+}
+
+function handleInput(e) {
+  const input=e.target
+  if (input.dataset.field) setValue(input)
+  if (input.id==='hits'||input.id==='rotation') showPattern()
+}
+
+function handleChange(e) {
+  const input=e.target
+  if (input.dataset.field) library.group=null
+  if (!input.dataset.change) return
+  if (input.dataset.change==='format') return updateExport()
+  if (input.dataset.change==='sliceIndex') {
+    if (input.value==='-1') delete u.draft.slice
+    else u.draft.slice=+input.value
+    return
+  }
+  onChange(input)
+}
+
+function drag(e) {
+  const input=e.target.closest('.knob input,.velocity input,.swing input')
+  const xy=e.target.closest('.xy')
+  const hit=e.target.closest('[data-do^="hold:"],[data-do^="keypad:"],[data-do^="hit:"],[data-do^="slice:"]')
+  if (!input && !xy && !hit) return
+  e.preventDefault()
+  if (hit) {
+    hit.classList.add('pressed')
+    const [key,arg]=hit.dataset.do.split(':')
+    if (key==='hold') t.hold(+arg)
+    else act(hit.dataset.do).catch(report)
+    const release=event=>{
+      if (event.pointerId!==e.pointerId) return
+      if (key==='hold') t.hold(0)
+      hit.classList.remove('pressed')
+      window.removeEventListener('pointerup',release)
+      window.removeEventListener('pointercancel',release)
+    }
+    window.addEventListener('pointerup',release)
+    window.addEventListener('pointercancel',release)
+    return
+  }
+  const el=xy||input
+  el.setPointerCapture(e.pointerId)
+  const rect=el.getBoundingClientRect()
+  const base=Number(input?.value)
+  function move(ev) {
+    if (ev.pointerId!==e.pointerId) return
+    const x=ev.clientX-rect.left, y=ev.clientY-rect.top
+    if (xy) {
+      for (const [name,value] of [['filter',x/rect.width*2-1],['delay',.9*(1-y/rect.height)]]) {
+        const field=$('[data-field="master.'+name+'"]')
+        field.value=value
+        setValue(field)
+      }
+    } else {
+      const delta=input.closest('.swing') ? ev.clientX-e.clientX : e.clientY-ev.clientY
+      const span=input.max-input.min
+      input.value=input.closest('.velocity')?1-y/rect.height:base+span*delta/(ev.shiftKey?900:155)
+      setValue(input)
+    }
+  }
+  function stop() {
+    library.group=null
+    el.removeEventListener('pointermove',move)
+    el.removeEventListener('lostpointercapture',stop)
+  }
+  if (xy || input.closest('.velocity')) move(e)
+  el.addEventListener('pointermove',move)
+  el.addEventListener('lostpointercapture',stop)
+}
+
+function keydown(e) {
+  if (e.isComposing) return
+  if (modal.open) {
+    if (e.key==='Enter' && e.target.id==='name') modal.querySelector('.primary')?.click()
+    return
+  }
+  if (e.target.matches('select,input:not([type=range]),textarea,[contenteditable]')) return
+  const k=e.key.toLowerCase()
+  const modifier=e.metaKey||e.ctrlKey
+  let action
+  if (modifier) {
+    if (k==='s') action='save'
+    if (k==='z') action=e.shiftKey?'redo':'undo'
+  } else if (k===' ') action='play'
+  else if (k==='?') action='help'
+  else if (k==='r') action='record'
+  else if (k==='z'||k==='x') action='octave:'+(k==='x'?1:-1)
+  else if (/^Digit[1-8]$/.test(e.code)) action=(e.shiftKey?'scene:':'hit:')+(Number(e.code.slice(-1))-1)
+  else if (view.keymap.includes(k)) action='keypad:'+view.keymap.indexOf(k)
+  if (!action) return
+  e.preventDefault()
+  if (!e.repeat) {
+    const key=$('[data-do="'+action+'"]')
+    if (key?.classList.contains('keypad')) {
+      key.classList.add('pressed')
+      setTimeout(()=>key.classList.remove('pressed'),170)
+    }
+    act(action,e).catch(report)
+  }
+}
+
+function listen(name,fn) {
+  document.addEventListener(name,event=>{
+    try { fn(event) } catch (err) { report(err) }
+  })
+}
+listen('click',event=>{
+  const target=event.target.closest('[data-do]')
+  if (!target||target.disabled) return
+  if (/^(hold|hit|keypad|slice):/.test(target.dataset.do) && event.detail) return
+  act(target.dataset.do,event).catch(report)
+})
+listen('input',handleInput)
+listen('change',handleChange)
+listen('pointerdown',drag)
+listen('dblclick',event=>{
+  const input=event.target.closest('[data-field]')
+  if (input) {
+    input.value=input.dataset.reset
+    setValue(input)
+    library.group=null
+  }
+})
+listen('keydown',keydown)
+listen('contextmenu',event=>{
+  const cell=event.target.closest('[data-cell]')
+  const pad=event.target.closest('[data-pad]')
+  const row=event.target.closest('[data-scene]')
+  if (cell||pad||row) event.preventDefault()
+  if (cell && +cell.dataset.cell<current().length) detail(+cell.dataset.cell)
+  if (row) sceneMenu(+row.dataset.scene)
+  if (pad) {
+    pick(...pad.dataset.pad.split('.').map(Number))
+    redraw()
+    clipMenu()
+  }
+})
+listen('dragstart',event=>{
+  const pad=event.target.closest('[data-pad]')
+  if (pad) event.dataTransfer.setData('application/x-downbeat',pad.dataset.pad)
+})
+listen('dragover',event=>{
+  event.preventDefault()
+  event.target.closest('[data-pad]')?.classList.add('dragover')
+})
+listen('dragleave',event=>event.target.closest('[data-pad]')?.classList.remove('dragover'))
+listen('drop',event=>{
+  event.preventDefault()
+  const pad=event.target.closest('[data-pad]')
+  const [s,l]=pad?pad.dataset.pad.split('.').map(Number):[u.scene,u.lane]
+  pad?.classList.remove('dragover')
+  const file=event.dataTransfer.files[0]
+  if (file) {
+    const lane=event.target.closest('[data-do^="track:"]')?.dataset.do.split(':')[1]
+    const importing=/\.(json|downbeat|mid|midi)$/i.test(file.name)?importFile(file):sampleFile(file,Number(lane??l))
+    importing.catch(report)
+    return
+  }
+  const source=event.dataTransfer.getData('application/x-downbeat')
+  if (!pad || !/^[0-7]\.[0-7]$/.test(source)) return
+  const [i,j]=source.split('.').map(Number)
+  edit(()=>p().scenes[s].clips[l]=structuredClone(p().scenes[i].clips[j]))
+})
+for (const [id,load] of [['file',importFile],['sample',file=>sampleFile(file,u.lane)]]) {
+  $('#'+id).addEventListener('change',event=>{
+    const file=event.target.files[0]
+    event.target.value=''
+    if (file) load(file).catch(report)
+  })
+}
+library.start().catch(error=>dialog('Could not open Downbeat','<p>'+esc(error.message)+'</p><p>Start the local studio with <code>node downbeat/server.mjs</code>, then reload this page.</p>'))

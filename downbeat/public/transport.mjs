@@ -1,0 +1,201 @@
+import {loadBlood, duration, eventsAt, position, totalBars} from './sequence.mjs'
+import {Engine} from './audio/engine.mjs'
+
+export class Transport {
+  constructor(read, notify, onError) {
+    this.read = read
+    this.notify = notify
+    this.onError = onError
+    this.mode = 'session'
+    this.quantum = 16
+    this.loop = false
+    this.metronome = false
+    this.reset(0)
+  }
+
+  reset(scene) {
+    this.playing = this.recording = false
+    this.startTick = this.tick = 0
+    this.slots = Array(8).fill(scene)
+    this.origins = Array(8).fill(0)
+    this.visible = {tick:0, slots:this.slots.slice(), local:this.origins.slice(), section:0}
+    this.pending = new Map()
+    this.frames = []
+    this.roll = null
+  }
+
+  async enable() {
+    if (!this.context) this.context = new AudioContext({latencyHint:'interactive'})
+    const waking = this.context.resume()
+    const wasm = await loadBlood()
+    if (!this.engine) {
+      this.engine = new Engine(this.context, wasm, this.read())
+      this.preparing = this.engine.prepare(this.read())
+    }
+    await Promise.all([waking,this.preparing])
+    return this.engine
+  }
+
+  update(samples=false) {
+    if (!this.engine) return
+    this.engine.update(this.read())
+    if (samples) {
+      this.preparing = this.engine.prepare(this.read())
+      this.preparing.catch(this.onError)
+    }
+  }
+
+  async trigger(track, notes, velocity=.84, gate=2, slice) {
+    const engine = await this.enable()
+    engine.play({track,notes,velocity,duration:duration(this.read())*gate,slice,time:this.context.currentTime+.006})
+  }
+
+  async play() {
+    if (this.playing || this.starting) return
+    const token = this.starting = {}
+    try {
+      await this.enable()
+      if (this.starting!==token) return
+      this.engine.update(this.read())
+      this.playing = true
+      this.tick = this.mode==='song' ? this.startTick : 0
+      this.next = this.context.currentTime+.055
+      this.frames = []
+      this.pump()
+      if (this.playing) this.timer = setInterval(() => this.pump(), 20)
+      this.notify()
+    } finally {
+      if (this.starting===token) this.starting = null
+    }
+  }
+
+  stop(quiet=false) {
+    clearInterval(this.timer)
+    this.starting = null
+    this.playing = this.recording = false
+    this.pending.clear()
+    this.origins.fill(0)
+    this.roll = null
+    this.frames = []
+    this.engine?.stop()
+    this.visible = {tick:this.mode==='song'?this.startTick:0, local:this.origins.slice(), slots:this.slots.slice(), section:0}
+    if (!quiet) this.notify()
+  }
+
+  seek(section=0) {
+    const bars = this.read().arrangement.slice(0,section).reduce((n,item)=>n+item.bars,0)
+    this.startTick = bars*16
+    const resume = this.playing
+    this.stop()
+    if (resume) this.play().catch(this.onError)
+  }
+
+  launch(scene, track = null) {
+    if (this.mode==='song') {
+      this.stop(true)
+      this.mode = 'session'
+    }
+    const lanes = track===null ? this.slots.keys() : [track]
+    for (const lane of lanes) {
+      if (!this.playing) {
+        this.visible.slots[lane] = this.slots[lane] = scene
+      } else {
+        const tick = Math.ceil(this.tick/this.quantum)*this.quantum
+        this.pending.set(lane,{scene,tick})
+      }
+    }
+    this.notify()
+    if (!this.playing) return this.play()
+  }
+
+  hold(length) {
+    this.roll = length ? {length, start:this.tick, offset:Math.max(0,this.tick-length)} : null
+  }
+
+  metronomeAt(time, downbeat) {
+    const o = this.context.createOscillator()
+    const gain = this.context.createGain()
+    o.frequency.value = downbeat ? 1280 : 865
+    gain.gain.setValueAtTime(.095,time)
+    gain.gain.exponentialRampToValueAtTime(.0001,time+.046)
+    o.connect(gain).connect(this.context.destination)
+    o.start(time)
+    o.stop(time+.05)
+  }
+
+  pump() {
+    try {
+      const now = this.context.currentTime
+      const p = this.read()
+      const unit = duration(p)
+      // Queue on the audio clock, including the earliest negative micro-shift.
+      // After a suspended tab, skip missed ticks instead of bursting stale audio.
+      const horizon = now + .085 + .45 * unit
+      if (this.next < now - .1) {
+        const skip = Math.ceil((now-this.next)/unit)
+        this.tick += skip
+        this.next += skip*unit
+      }
+      const song = this.mode==='song'
+      const end = totalBars(p)*16
+      while (this.next < horizon) {
+        if (song && this.tick>=end) {
+          if (this.loop) this.tick %= end
+          else {
+            if (this.next<=now) {
+              clearInterval(this.timer)
+              this.playing = this.recording = false
+              this.startTick = 0
+              this.notify()
+            }
+            break
+          }
+        }
+        const tick = this.tick
+        for (const [lane,item] of this.pending) {
+          if (tick<item.tick) continue
+          this.slots[lane] = item.scene
+          this.origins[lane] = tick
+          this.pending.delete(lane)
+        }
+        const playTick = this.roll ? this.roll.offset+(tick-this.roll.start)%this.roll.length : tick
+        const pos = song ? position(p,playTick) : null
+        const slots = pos ? Array(8).fill(pos.scene) : this.slots.slice()
+        const local = pos ? Array(8).fill(pos.local) : this.origins.map(start=>Math.max(0,playTick-start))
+        this.frames.push({time:this.next,tick,slots,local,section:pos?.section})
+        if (this.metronome && tick%4===0) this.metronomeAt(this.next,tick%16===0)
+        for (let track=0;track<8;track++) {
+          if (slots[track]<0) continue
+          eventsAt(p,playTick,track,slots[track],local[track], e => {
+            e.time = Math.max(now+.002, this.next+e.time)
+            this.engine.play(e)
+          })
+        }
+        this.next += unit
+        this.tick++
+      }
+      this.advance()
+    } catch (error) {
+      this.stop()
+      this.onError(error)
+    }
+  }
+
+  advance() {
+    while (this.frames.length && this.frames[0].time <= this.context.currentTime) {
+      this.visible = this.frames.shift()
+    }
+    return this.visible
+  }
+
+  // Estimate the closest grid position, including the upcoming queued tick.
+  recordingPosition(track) {
+    const now = this.context.currentTime
+    const frame = this.advance()
+    const target = [frame,...this.frames].filter(x=>x.time!=null).reduce((a,b) =>
+      !a || Math.abs(b.time-now)<Math.abs(a.time-now) ? b : a, null)
+    const scene = target?.slots[track] ?? this.slots[track]
+    if (scene<0) return null
+    return {scene, index:(target?.local[track]||0) % this.read().scenes[scene].clips[track].length}
+  }
+}
