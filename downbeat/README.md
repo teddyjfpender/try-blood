@@ -81,7 +81,7 @@ node downbeat/tests/audio.browser.mjs
 node downbeat/tests/studio.browser.mjs
 node downbeat/tests/mcp.browser.mjs
 node downbeat/tests/portable.browser.mjs
+node downbeat/tests/song.browser.mjs
 ```
 
 The compiler and runtime carry the [Blood MIT notice](BLOOD-LICENSE.txt). The bundled Latin subsets of Inter, Space Grotesk and DM Mono ship with their OFL notices in [public/fonts](public/fonts).
-

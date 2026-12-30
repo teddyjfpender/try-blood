@@ -33,6 +33,9 @@ The portable file stores its own projects. Agents use the full local studio and 
 ```sh
 node --test downbeat/tests/portable.test.mjs
 CHROMIUM=/path/to/chromium node downbeat/tests/portable.browser.mjs
+CHROMIUM=/path/to/chromium node downbeat/tests/song.browser.mjs /tmp/Downbeat.html
 ```
 
-Only the second check needs Playwright and Chromium. It runs the generated file offline, records PCM through the bundled worklet, verifies edits after a reload, restores a previous revision, imports captured audio, checks the sample bytes after export and import, and exercises the tab-only fallback with IndexedDB blocked.
+The two browser checks need Playwright and Chromium. The first runs the generated file offline, records PCM through the bundled worklet, verifies edits after a reload, restores a previous revision, imports captured audio, checks the sample bytes after export and import, and exercises the tab-only fallback with IndexedDB blocked.
+
+The song check compares the supplied HTML with a fresh build, opens it offline and renders the complete 44-bar **Neon Hours** arrangement through the Export dialog. It checks the WAV header, stereo 24-bit PCM, exact duration with two seconds of effects, peak level and audible signal in both channels of every bar. Omit the filename to test a temporary build.
