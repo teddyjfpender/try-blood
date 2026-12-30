@@ -84,6 +84,45 @@ try {
     song.master.crossfade = 0
     const filterCurve = await automate({filter:[0,1]})
 
+    console.info('Comparing windowed export with a continuously scheduled reference')
+    // The held chord, its ducking envelope and a later attack cross an
+    // offline suspension. Isolate the dry graph for a PCM comparison.
+    const fixture = createProject('empty')
+    for (const t of fixture.tracks) t.reverb=t.delay=0
+    const phrases = [
+      {track:5, notes:[50,57], duration:2.2, velocity:.6, time:7.39},
+      {track:0, notes:[36], duration:.3, velocity:.92, time:9.02},
+      {track:5, notes:[53,62], duration:.8, velocity:.7, time:10.1},
+    ]
+    const referenceCtx = new OfflineAudioContext(2, 13 * 44100, 44100)
+    const reference = new Engine(referenceCtx,wasm,fixture)
+    await reference.prepare()
+    phrases.forEach(e=>reference.play(e))
+    const continuous = await referenceCtx.startRendering()
+    reference.dispose()
+    const windowed = await audio(fixture,phrases,13,{bits:24})
+    let maxError=0
+    for (const channel of [0,1]) {
+      const first=continuous.getChannelData(channel)
+      const second=windowed.getChannelData(channel)
+      for(let i=0;i<first.length;i++) maxError=Math.max(maxError,Math.abs(first[i]-second[i]))
+    }
+
+    // Even consecutive uninterrupted Chrome feedback renders can differ
+    // in phase. Test the first arrival and decay in musical time instead.
+    // The first dotted-eighth crosses the suspension at eight seconds.
+    fixture.bpm=120
+    fixture.master.delay=.52
+    fixture.tracks[0].delay=1
+    fixture.tracks[0].decay=.11
+    const tap={track:0,notes:[36],duration:.1,velocity:1}
+    const wet=await audio(fixture,[{...tap,time:7.8},{...tap,time:11}],13,{bits:24})
+    const echoes=[0,1].map(ch=>{
+      const channel=wet.getChannelData(ch)
+      const rms=(start,len=.13)=>stats(channel,Math.round(start*44100),Math.round((start+len)*44100)).rms
+      return [rms(8.02,.13),rms(8.175),rms(8.55),rms(8.925),rms(11.375)]
+    })
+
     console.info('Testing mixer and samples')
     const p = createProject('empty')
     const hit = {time:0,track:0,notes:[36],velocity:1,duration:0.25}
@@ -167,7 +206,7 @@ try {
     engine.dispose()
     await ctx.close()
     return {
-      starts, muted, stem, solo, faded, cleanTail, wetTail,
+      starts, muted, stem, solo, faded, cleanTail, wetTail, maxError, echoes,
       gainCurve, crossCurve, filterCurve, bands:bands.length,
       live: stats(live.getChannelData(0)), duration: live.duration, channels: live.numberOfChannels,
       limited: limited.byteLength, cancelled: !discarded.active,
@@ -182,6 +221,12 @@ try {
     assert.ok(m.peak < 1 && m.rms > 0.025 && m.right > 0.025)
     assert.ok(m.durationError <= 1 / 44100)
   }
+  assert.ok(result.maxError<.000001, 'offline scheduling discontinuity')
+  const [left,right]=result.echoes
+  assert.ok(left[1]>.001 && left[1]>left[0]*10, 'first delay arrives across the pause')
+  assert.ok(left[1]>right[1]*2 && right[2]>left[2]*2 && left[3]>right[3]*2, 'echo alternates sides')
+  assert.ok(left[1]>right[2] && right[2]>left[3] && left[3]>.0001, 'feedback decays')
+  assert.ok(Math.abs(left[4]-left[1])<.1*left[1], 'the next attack excites the same delay')
   assert.equal(result.bands, 48)
   assert.ok(result.gainCurve[1] > result.gainCurve[0] * 3)
   assert.ok(result.crossCurve[1] > result.crossCurve[0] * 3)

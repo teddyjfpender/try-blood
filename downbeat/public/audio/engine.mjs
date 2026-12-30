@@ -184,14 +184,30 @@ export async function bounce(wasm, project, events, duration, {
       }
     }
     let yielded = performance.now()
+    // Schedule long exports a few seconds at a time. Suspending a single
+    // offline graph preserves the reverb, automation, held notes and sample
+    // position without keeping thousands of pending sources alive at once.
+    // Schedule one second ahead of each pause to tolerate quantum rounding.
+    let rendering
+    let boundary = 8
+    const windowed = duration > 12 && typeof ctx.suspend === 'function' && typeof ctx.resume === 'function'
+    queue.sort((a,b) => a.time - b.time)
     for (const event of queue) {
+      if (windowed && event.time >= boundary + 1 && boundary + 1 < duration) {
+        const pause = ctx.suspend(boundary)
+        if (!rendering) rendering = ctx.startRendering()
+        else await ctx.resume()
+        await Promise.race([pause, rendering])
+        boundary = Math.max(boundary + 8, event.time + 1)
+      }
       engine.play(event)
       if (performance.now() - yielded > 24) {
         await new Promise(resolve => setTimeout(resolve, 0))
         yielded = performance.now()
       }
     }
-    const rendered = await ctx.startRendering()
+    if (rendering) await ctx.resume()
+    const rendered = await (rendering ?? ctx.startRendering())
     if (target === null && !onMeasure) return wav(rendered, bits)
     const {gain, report} = await measureMaster(wasm, rendered, target)
     const file = wav(rendered, bits, gain)
