@@ -46,7 +46,7 @@ test('Blood voicing minimizes travel and spacing cost over a bounded register', 
 })
 
 test('each original arrangement has eight distinct editable scenes, no empty bars and a deterministic performance', () => {
-  assert.equal(Object.keys(repertoire).length,5)
+  assert.equal(Object.keys(repertoire).length,6)
   for (const id of Object.keys(repertoire)) {
     const p = validate(createProject(id))
     assert.ok(notes[id].length>32)
@@ -110,4 +110,28 @@ test('the four-second spoken sample embeds a complete reading and audible nonuni
     }
     assert.ok(peak>1024,'unexpectedly quiet slice '+slice)
   }
+})
+
+test('Postmark transforms the prior voice memo through a drumless quote and a pitched return', () => {
+  const p = validate(createProject('letters'))
+  assert.equal(p.bpm,110)
+  assert.equal(songClock(p).ticks,40*16)
+  assert.equal(p.tracks[7].voice,'sample')
+  const sample = p.tracks[7].sample
+  const first = createProject('pocket').tracks[7].sample
+  assert.equal(sample.data,first.data)
+  assert.notDeepEqual(sample.cuts,first.cuts)
+  const hush = render(p,4).events
+  assert.ok(hush.every(e=>e.track>=3))
+  const reading = hush.find(e=>e.track===7 && e.slice===undefined)
+  assert.deepEqual(reading.notes,[sample.root-2])
+  const region = sampleRegion(sample,undefined,4)
+  assert.ok(reading.duration >= region.length*2**(2/12))
+  const reprise = render(p,5).events
+  const words = reprise.filter(e=>e.track===7)
+  assert.ok(new Set(words.map(e=>e.slice)).size>=6)
+  assert.ok(new Set(words.map(e=>e.notes[0])).size>=4)
+  assert.ok(reprise.some(e=>e.track===6 && p.tracks[e.track].voice==='felt'))
+  assert.ok(reprise.some(e=>e.track===0 && e.time>0.78 && e.time<0.87))
+  assert.ok(render(p,7).events.every(e=>e.track!==0))
 })

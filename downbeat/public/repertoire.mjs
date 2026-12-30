@@ -1,4 +1,4 @@
-// Five original scores. They are written into ordinary clips once and every
+// Six original scores. They are written into ordinary clips once and every
 // part remains editable. No opaque playback layer or preset-only effects.
 import {loadBlood, euclidean} from './sequence.mjs'
 import {voicemail} from './spoken.mjs'
@@ -10,6 +10,7 @@ export const repertoire = {
   duet: ['Salt in the Bow', 68, 2, 'minor', 0],
   summit: ['Black Meridian', 130, 6, 'minor', .055],
   pocket: ['After the Call', 120, 4, 'minor', .29],
+  letters: ['Postmark', 110, 11, 'minor', .22],
   fracture2: ['Relay Static', 144, 0, 'dorian', .11],
 }
 
@@ -18,6 +19,7 @@ export const notes = {
   duet: 'Cello duet · Two bows trade a falling half step. Solo either line, then listen to the two parts cross in the middle.',
   summit: 'Melodic techno · Play Lift into Impact. The kick vanishes, the snare doubles and the mix holds its breath before the downbeat.',
   pocket: 'Voice and piano · An original AI voice note becomes a rhythm. Select Message to move the slice boundaries or record your own line.',
+  letters: 'Tape house · Hear a voice note slow down in Hush. Reprise cuts the question into a melody and the felt piano answers.',
   fracture2: 'Broken beat · A seven-step relay and a fifteen-step rim turn against the backbeat. Change either length to sixteen to hear them lock.',
 }
 
@@ -491,8 +493,110 @@ function relay({p,parts,row}) {
   }
 }
 
+// The voice memo from After the Call, re-cut by ear. Boundaries are absolute
+// seconds here, then expressed as fractions of the trimmed range. Some cuts
+// isolate a falling consonant while others carry the whole vowel.
+function letters({p,parts,row}) {
+  const start=.10, end=3.85
+  const cuts=[.52,.83,.95,1.04,1.13,1.25,1.42,1.56,1.76,2.84,3.11,3.16,3.375,3.53,3.79]
+    .map(time=>(time-start)/(end-start))
+  const sample={name:'Stairs · new cuts',root:60,start:start/4,end:end/4,
+    cuts,data:voicemail,reverse:false}
+  parts([
+    ['Soft kick','kick',.74,0,{tone:.19,drive:.09,attack:.003,decay:.34,reverb:0}],
+    ['Wood','rim',.49,-.17,{tone:.25,cutoff:.7,decay:.15,delay:.16,reverb:.23}],
+    ['Brush','hat',.22,.27,{tone:.32,attack:.009,decay:.12,cutoff:.89,reverb:.21,low:-9}],
+    ['Spool','noise',.044,-.09,{attack:.28,decay:.43,cutoff:.62,tone:.32,low:-11,reverb:.34}],
+    ['Floor','sub',.58,0,{tone:.29,attack:.011,decay:.45,drive:.12,reverb:0,bus:'A'}],
+    ['Felt','felt',.61,-.16,{tone:.32,drive:.01,reverb:.37,delay:.12,bus:'B'}],
+    ['Reply','felt',.55,.22,{tone:.54,decay:1.36,drive:.01,reverb:.38,delay:.27,bus:'B'}],
+    ['Postcard','sample',1.38,.015,{sample,attack:.006,decay:2.84,cutoff:.92,drive:.06,
+      reverb:.23,delay:.23,bus:'B'}],
+  ], ['Envelope','Postcode','Platform','Distance','Hush','Reprise','Window seat','Afterglow'],
+    [4,4,8,4,4,4,8,4], {gain:.91,pump:.29,drive:.046,reverb:.57,delay:.39}, .41)
+  p.arrangement[0].automation={filter:[-.2,0],gain:[.72,.91]}
+  p.arrangement[3].automation={filter:[0,-.31]}
+  p.arrangement[4].automation={gain:[.79,.92]}
+  p.arrangement[7].automation={gain:[.88,.43],filter:[0,-.24]}
+
+  // Keep harmony mostly in the middle of the keys. D and A can ring on as
+  // the floor moves B to G. The raised leading tone enters only in F#7.
+  const chord = {
+    b:[35,[11,2,9,1]], g:[31,[7,11,2,9]], d:[38,[2,6,9,4]],
+    a:[33,[9,2,4,11]], e:[40,[4,7,11,6]], f:[30,[6,10,1,4]],
+  }
+  const form=['bgda','bgda','gdab','egaf','begf','bgda','egdb','gabb']
+  const voicing=voiceLine(49,70,60)
+  // [tick, slice, transposition, strength]. The quote opens out into a
+  // conversation. The whole take only appears once, in the drumless Hush.
+  const fragments=[
+    [[2,0,-2,.85],[25,10,-2,.76],[30,12,3,.56],[36,13,4,.59],[42,14,1,.78]],
+    [[4,0,0,.72],[15,2,3,.69],[18,4,2,.59],[25,7,1,.54],[36,0,-5,.57],[58,14,4,.69]],
+    [[1,10,0,.87],[4,12,3,.74],[7,13,4,.76],[10,14,1,.83],
+     [23,14,4,.54],[29,14,1,.59],[39,2,1,.63],[42,4,2,.65],[46,7,1,.56],[56,0,-2,.74]],
+    [[2,0,-5,.67],[11,0,-2,.56],[22,0,0,.42],[35,10,0,.77],[41,13,2,.62],[47,14,1,.72]],
+    [[1,null,-2,.98],[49,14,-2,.62],[54,14,1,.47]],
+    [[0,0,-2,.93],[16,10,0,.87],[19,12,3,.84],[22,13,4,.75],[26,14,1,.9],
+     [35,0,3,.72],[46,3,2,.64],[49,4,2,.56],[54,7,1,.64],[60,14,4,.74]],
+    [[2,10,-2,.9],[5,12,3,.81],[8,13,1,.8],[12,14,1,.94],
+     [24,13,4,.65],[28,14,6,.73],[38,0,0,.83],[51,14,4,.62],[57,14,1,.67]],
+    [[0,0,-2,.69],[20,10,-2,.71],[27,12,1,.62],[32,13,4,.59],[37,14,1,.67]],
+  ]
+  // Piano responds in gaps, leaving the last word unanswered at the end.
+  const replies=[
+    [[8,66,3],[13,64,2],[16,61,3],[20,62,4],[49,69,3],[55,64,5]],
+    [[8,66,3],[11,64,1.5],[29,62,4],[33,61,1.75],[42,57,3],[47,62,3],[54,64,3]],
+    [[14,66,2.8],[17,64,2],[20,61,1.7],[26,62,3],[32,64,3.5],[50,66,4],[60,59,2.4]],
+    [[14,71,4],[19,69,2],[28,66,4],[52,64,3],[56,61,3],[60,58,3]],
+    [[35,64,4.5],[41,62,4],[46,59,2],[57,61,2],[60,58,2.5]],
+    [[6,66,2.5],[9,64,2],[11,61,1.8],[14,62,3.4],[30,59,2],[40,69,2.8],[43,66,2],[57,64,2.2]],
+    [[15,67,2],[18,66,2.5],[21,62,2.5],[32,64,2.4],[35,66,2],[43,69,2.7],[46,66,2.4],[60,59,3.5]],
+    [[8,66,3],[12,64,2],[15,61,2.2],[18,62,4],[45,59,6.8]],
+  ]
+  for (let s=0;s<8;s++) {
+    const {put,play}=row(s)
+    for (const [t,slice,transpose,level] of fragments[s]) {
+      const gate=slice===null?33:slice===0?4.25:slice===10 || slice===14?2.5:1.65
+      put(7,t,60+transpose,level,gate,slice===null?{}:{slice,shift:.023})
+    }
+    for (const [t,key,gate] of replies[s]) play(6,t,key,t%2===0?.62:.48,gate,-.048,32)
+    const returnBeat = s===5 || s===6
+    for (let b=0;b<4;b++) {
+      const base=16*b
+      const [bass,pcs]=chord[form[s][b]]
+      const inner=voicing(pcs)
+      const quiet=s===0 || s===4 || s===7
+      const rest=s===4 && b===0
+      const closing=s===7 && b===3
+      if (!rest) {
+        const late=quiet ? 0 : [2,1,3,0][b]
+        const keys=closing ? [47,54,61,62] : inner
+        play(5,base+late,keys,quiet?.51:.66,quiet?13.5:6.3,.048)
+        if (!quiet && b%2===0) play(5,base+11,inner.slice(1),.43,3.8,.065)
+      }
+      if (quiet) {
+        if (b%2===0) put(3,base+2,54,.63,23,{cutoff:b===0?.58:.71})
+        if (s===0 && b===3) put(1,base+12,34,.55,.87,{shift:.085})
+        continue
+      }
+      if (s===3 && b>=2) continue
+      const kicks=returnBeat ? [[0,6,8,12],[0,4,10,12],[0,4,8,14],[0,6,8,12]][b] :
+        (b%2 ? [0,6,12] : [0,4,10])
+      for (const j of kicks) put(0,base+j,35,j===0?.87:j%4?.61:.75,j%4?1.21:2.12)
+      for (const j of [4,12]) put(1,base+j,34,j===4?.64:.79,.83,{shift:.093})
+      if (b%2) put(1,base+15,41,.36,.54,{shift:-.062,chance:.73})
+      for (const j of returnBeat?[2,6,9,10,14]:[2,6,14]) {
+        put(2,base+j,42,j===9?.39:.65,.67,{shift:-.041})
+      }
+      put(4,base+1,bass,.68,5.2,{shift:-.09})
+      if (s!==3) put(4,base+9,bass+(b===3?7:0),.54,3.2,{shift:.054})
+      if (returnBeat && b===3) put(1,base+10,38,.48,.65,{shift:.037})
+    }
+  }
+}
+
 export function populate(project,preset,helpers) {
-  const write = {concerto:chamber,duet,summit:club,pocket,fracture2:relay}[preset]
+  const write = {concerto:chamber,duet,summit:club,pocket,letters,fracture2:relay}[preset]
   if (!write) throw new Error('Unknown score')
   write(score(project,helpers))
 }
