@@ -4,6 +4,12 @@ An inline fuzzy picker for short-lived project directories, based on [tobi/try-c
 
 https://github.com/user-attachments/assets/06daf97b-3cb0-4131-b103-01d3747999b2
 
+## Downbeat music studio
+
+[Downbeat](downbeat/README.md) is a separate Blood instrument in this fork. It includes a browser launchpad, synths and sampler, an arrangement editor, a mixer and an [MCP server](downbeat/AGENTS-API.md) for production agents. The existing directory picker works independently.
+
+Run `node downbeat/server.mjs` with Node 22.13 or newer, then open [127.0.0.1:4173](http://127.0.0.1:4173) and press Space.
+
 ## Get started
 
 With the binary on PATH as `try`, run the line for your shell. Put that line in your shell config to activate it in every new session:
