@@ -1,0 +1,108 @@
+# Producing with a Downbeat agent
+
+An agent can work on the same saved project as the studio, including its clips, mixer and song arrangement. It can also work while the browser is closed. The MCP server speaks [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). The studio serves the browser on loopback. Both use the same SQLite file.
+
+## Connect a client
+
+Use Node 22.13 or newer with built-in SQLite support. No npm install, API key or running HTTP server is required for MCP. From the repository root, register the server in the [Codex CLI](https://developers.openai.com/codex/mcp/).
+
+```sh
+codex mcp add downbeat -- node "$PWD/downbeat/mcp.mjs"
+codex mcp list
+node downbeat/server.mjs
+```
+
+Open [the studio](http://127.0.0.1:4173) and start a fresh Codex session in a second terminal. Ask it to list Downbeat projects. For a client that uses JSON, replace the script path with the absolute path on the machine running the MCP host.
+
+```json
+{
+  "mcpServers": {
+    "downbeat": {
+      "command": "node",
+      "args": ["/absolute/path/to/try-blood/downbeat/mcp.mjs"]
+    }
+  }
+}
+```
+
+The default library is `~/.downbeat/downbeat.sqlite`. Use the same OS account for both processes, or set the **same absolute** `DOWNBEAT_HOME` directory in each environment. To isolate a rehearsal from your working library, register a separate server.
+
+```sh
+codex mcp add rehearsal --env DOWNBEAT_HOME="$HOME/downbeat-rehearsal" -- node "$PWD/downbeat/mcp.mjs"
+DOWNBEAT_HOME="$HOME/downbeat-rehearsal" PORT=4174 node downbeat/server.mjs
+```
+
+Only connect a trusted local client. It can read and edit every project in the selected library. Keep the browser server on loopback. Processes with local access can reach it without logging in. Tools can adjust existing samples and inspect their names. They return no raw sample data and accept no input file paths.
+
+## Try a session
+
+- **Start a piece** — “Use Downbeat to create an empty project called Transit at 123 BPM in D Dorian. Put a sparse kick in scene 0, a five-hit rotating percussion pattern on track 2 and sustained triads on track 5. Use scale degrees. Make scene 1 a variation with a rising cutoff. Give me eight bars of each. Dry-run first, then save and check the timeline.”
+- **Arrange a build** — “Inspect Transit, fork it as Transit B and leave the original alone. Extend the fork to 48 bars. Give the bass room by dropping the kick for four bars before the peak. Keep my sample trims and show me the changes from revision 1.”
+- **Review a mix** — “Analyze Transit B. Report tracks blocked by solo, mute or the crossfader, bars without new triggers, and notes outside the scale. Check the clips before proposing changes. Wait for me to approve the edit.”
+- **Hand off** — “Export the current revision of Transit B as MIDI and tell me the duration and output path. Keep the project for its samples, effect settings and probability controls.”
+
+The open project receives revision updates automatically. Open a new project or fork from Projects. If both sides edited the same revision, the studio saves the local changes as a separate mix. An agent receives a conflict with the current revision and should inspect the changes before trying again.
+
+## Tool reference
+
+All indices start at **zero**. Each bar has 16 sixteenth-note steps. Each project has eight tracks, eight scenes and one independent clip per track per scene. A clip can loop after any length from 1 to 64 steps.
+
+| Tool | Use |
+| --- | --- |
+| `list_projects` | Find IDs, names, latest revisions and update times. |
+| `create_project` | Supply a name and optional preset from `empty` (default), `pulse`, `fracture`, `haze`, `echo`. |
+| `fork_project` | Give an ID and a new name to copy the latest or a specified revision. |
+| `inspect_project` | Get the arrangement, scale, mixer, instrument parameters and clip lengths and hit counts per scene. |
+| `read_clip` | Get occupied steps for an ID, scene and track. Unlisted steps are rests. |
+| `edit_project` | Submit an atomic batch with the ID and current revision. Add `dryRun: true` to validate and preview it first. |
+| `preview_timeline` | Run the Blood sequencer for the arrangement or a scene. Page through timed events with `offset` and `limit`. Includes muted tracks. |
+| `analyze_arrangement` | Check routing blocks, nominal pitch classes before tuning, and trigger counts by section after routing. Sustained notes and effects may continue in bars without new triggers. |
+| `project_history` | Inspect the last 16 revisions by default. Up to 128 are retained per project, including the head. |
+| `compare_revisions` | Give `from` and optionally `to` to locate changed fields and steps. The default destination is the latest revision. |
+| `restore_project` | Supply the current `revision` and historical `target`. Restoration appends a new revision. |
+| `export_midi` | Export the arrangement or one scene to a fresh file under `DOWNBEAT_HOME/exports`. Honors mute and solo. The browser can render the actual audio with the mix and effects. |
+
+The timeline and arrangement report are score analyses. Audition the mix in the studio before making decisions about loudness or timbre. Export the project from the studio for a long-term backup with embedded audio.
+
+## A first edit
+
+Call `create_project` with `{"name":"Practice","preset":"empty","root":2,"scale":"dorian"}`. Use the returned ID and revision in these arguments to `edit_project`.
+
+```json
+{
+  "id": "<returned ID>",
+  "revision": 1,
+  "dryRun": true,
+  "clips": [
+    {
+      "scene": 0,
+      "track": 2,
+      "euclidean": { "hits": 5, "rotation": 1 },
+      "velocityRamp": { "from": 0.45, "to": 0.8 }
+    },
+    {
+      "scene": 0,
+      "track": 5,
+      "events": [
+        { "at": 0, "degrees": [0, 2, 4], "octave": 3, "gate": 8 }
+      ]
+    }
+  ],
+  "arrangement": [{ "scene": 0, "bars": 2 }]
+}
+```
+
+The preview should report five occupied steps on track 2 and one on track 5. Set `dryRun` to false and submit the same batch. Read track 5 in scene 0 to check the MIDI pitches 50, 53 and 57. `preview_timeline` should report 12 triggers over two bars. A chord is one trigger.
+
+### Editing rules
+
+1. The batch applies project, master and track settings first. Changing the key affects new degree-based input. Existing notes keep their MIDI pitches. Use clip transposition to move them.
+2. Scene edits can copy all clips from another scene. Clip edits run in array order and can refer to earlier results using `copyFrom` with a scene and track.
+3. Each clip starts from its existing or copied material. Resizing crops or pads with rests. `clear` starts over. An `euclidean` fill replaces the pattern at the new length.
+4. `remove` erases listed steps. Each entry in `events` replaces that whole step. Use either `notes` for MIDI pitches or `degrees` for scale-relative voicings. An omitted pitch uses the track note. Gate and timing shift use sixteenths. `repeat` subdivides a step. `slice` selects one of 16 regions of a trimmed sample.
+5. Reverse, rotation, pitch shifts and velocity or cutoff ramps operate on the resulting clip. Positive rotation moves events later. Ramps span the whole clip and affect occupied steps only.
+6. An optional arrangement replaces the running order with up to 64 sections of 1–32 bars each, at most 256 bars in total. One validation failure rejects the whole batch.
+
+## Check the integration
+
+Run `node --test downbeat/tests/mcp.test.mjs` from the repository root. The test launches real stdio and HTTP subprocesses against temporary libraries. It exercises discovery, validation, dry runs, sequencing, MIDI export, browser updates, concurrent writes and history recovery.

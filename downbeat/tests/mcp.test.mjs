@@ -2,12 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Store, historyLimit } from '../backend/store.mjs'
 import { createProject } from '../public/model.mjs'
+import { exportMidi } from '../public/midi.mjs'
 import { render } from '../public/sequence.mjs'
 
 function session(t) {
@@ -119,6 +120,25 @@ test('compose, preview, vary, fork and restore through real MCP with Blood timin
   assert.equal(record.project.master.filter, -0.36)
   assert.equal(record.project.scenes[1].name, 'Lift')
 
+  const diff = await call('compare_revisions', { id, from: 1 })
+  assert.equal(diff.to, 2)
+  assert.ok(diff.settings.includes('arrangement'))
+  assert.deepEqual(diff.master, ['filter', 'delay'])
+  assert.deepEqual(diff.scenes[0].clips[0].steps, [1])
+  const analysis = await call('analyze_arrangement', { id })
+  assert.deepEqual(analysis.sections.map(s => s.triggers), [2, 8])
+  assert.deepEqual(analysis.tracks[5].outsideScale, [])
+
+  const midi = await call('export_midi', { id })
+  assert.equal(dirname(midi.file), join(home, 'exports'))
+  const { events, seconds } = render(record.project)
+  assert.deepEqual(new Uint8Array(readFileSync(midi.file)), exportMidi(record.project, events, seconds))
+  const excerpt = await call('export_midi', { id, scene: 0 })
+  assert.equal(excerpt.seconds, 2)
+  assert.notEqual(excerpt.file, midi.file)
+  await call('export_midi', { id, path: 'custom.mid' }, 400)
+  assert.equal((await call('inspect_project', { id })).revision, 2)
+
   // A late failure must roll back earlier changes to the mixer and clips.
   for (const bad of [
     { clips: [{ scene: 0, track: 0, length: 4, events: [{ at: 4 }] }] },
@@ -132,6 +152,14 @@ test('compose, preview, vary, fork and restore through real MCP with Blood timin
   assert.equal((await call('restore_project', { id, revision: 2, target: 1 })).revision, 3)
   assert.equal((await call('inspect_project', { id })).bars, 4)
   assert.equal((await call('inspect_project', { id: fork.id })).bars, 2)
+  await call('edit_project', {
+    id: fork.id, revision: 1, master: { crossfade: -1 },
+    clips: [{ scene: 0, track: 5, events: [{ at: 10, notes: [61] }] }]
+  })
+  const review = await call('analyze_arrangement', { id: fork.id })
+  assert.deepEqual(review.tracks[5].outsideScale, ['C♯'])
+  assert.equal(review.tracks[5].blockedBy, 'crossfader')
+  assert.deepEqual(review.sections[0].barsWithoutTriggers, [0])
   const { history } = await call('project_history', { id })
   assert.deepEqual(history.map(h => h.revision), [3, 2, 1])
 })

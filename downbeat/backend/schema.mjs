@@ -37,7 +37,7 @@ export function checkInput(value, schema, path = 'arguments') {
     case 'number':
       if (!Number.isFinite(value) || (schema.type === 'integer' && !Number.isSafeInteger(value)) ||
           value < schema.minimum || value > schema.maximum) {
-        fail(`must be a ${schema.type} from ${schema.minimum} to ${schema.maximum}`)
+        fail(`must be ${schema.type === 'integer' ? 'an integer' : 'a number'} from ${schema.minimum} to ${schema.maximum}`)
       }
       break
     case 'boolean':

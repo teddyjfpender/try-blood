@@ -1,5 +1,7 @@
 import { createProject, presets } from '../public/model.mjs'
-import { render, scaleNote } from '../public/sequence.mjs'
+import { render, sceneBars, totalBars } from '../public/sequence.mjs'
+import { exportMidi } from '../public/midi.mjs'
+import { analyze, compare, scaleMidi } from './review.mjs'
 import { applyEdits, editFields, index, projectFields } from './edits.mjs'
 import { checkInput, choice, integer, object, string } from './schema.mjs'
 import { checkProject, ProjectError } from './store.mjs'
@@ -37,11 +39,10 @@ function instrument(track, index) {
 
 function overview({ project, ...meta }) {
   const { tracks, scenes, arrangement, ...settings } = project
-  const bars = arrangement.reduce((sum, section) => sum + section.bars, 0)
-  const degrees = { pentatonic: 5, chromatic: 12 }[settings.scale] ?? 7
+  const bars = totalBars(project)
   return {
     ...meta, ...settings,
-    scaleMidiOctave3: Array.from({ length: degrees }, (_, i) => scaleNote(project, i, 3)),
+    scaleMidiOctave3: scaleMidi(project),
     bars, seconds: bars * 240 / project.bpm, arrangement,
     tracks: tracks.map(instrument),
     scenes: scenes.map(({ name, clips }, scene) => ({
@@ -83,7 +84,7 @@ tool('read_clip', 'Read all occupied steps of one clip. Indices start at zero. A
     }
   })
 
-tool('preview_timeline', 'Run the Blood sequencer for the song or one scene. Return scheduled triggers with times and durations in seconds, including probability, swing and repeats. This does not measure audio levels.',
+tool('preview_timeline', 'Run the Blood sequencer for the song or one scene. Return scheduled triggers with times and durations in seconds, including muted tracks, probability, swing and repeats. This does not measure audio levels.',
   object({ ...read, scene: index, offset: integer(0, 262144), limit: integer(1, 128) }, ['id']), true,
   (store, { id, revision, scene, offset = 0, limit = 24 }) => {
     const record = store.read(id, revision)
@@ -109,6 +110,31 @@ tool('edit_project', 'Apply one atomic batch to the inspected revision. Use zero
       return { dryRun: true, ...overview(record) }
     }
     return metadata(store.save(record.project, 'agent', input.id, input.revision))
+  })
+
+tool('analyze_arrangement', 'Find blocked tracks, nominal pitch classes outside the scale before tuning, and sections or bars without new triggers. Track counts include all scheduled events. Section counts exclude blocked tracks. The analysis uses score events and mixer settings.',
+  object(read, ['id']), true, (store, { id, revision }) => {
+    const record = store.read(id, revision)
+    return { ...metadata(record), ...analyze(record.project) }
+  })
+
+tool('compare_revisions', 'Locate changed project, mixer, track, scene and clip fields. Step indices refer to changed events. The destination defaults to the latest revision.',
+  object({ id, from: revision, to: revision }, ['id', 'from']), true,
+  (store, { id, from, to }) => {
+    const before = store.read(id, from)
+    const after = store.read(id, to)
+    return { id, from, to: after.revision, ...compare(before.project, after.project) }
+  })
+
+tool('export_midi', 'Write a new local MIDI file in the Downbeat exports directory. Defaults to the full song. Supply a scene to export one cycle instead. Honors mute and solo. Audio and effects stay in the project.',
+  object({ ...read, scene: index }, ['id']), false,
+  (store, { id, revision, scene }) => {
+    const record = store.read(id, revision)
+    const project = record.project
+    if (scene !== undefined) project.arrangement = [{ scene, bars: sceneBars(project, scene) }]
+    const { events, seconds } = render(project)
+    const bytes = exportMidi(project, events, seconds)
+    return { ...metadata(record), file: store.writeMidi(bytes), bytes: bytes.length, seconds }
   })
 
 tool('project_history', 'List recent revisions including the current head, latest first. Defaults to 16.',

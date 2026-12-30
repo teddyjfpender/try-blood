@@ -1,9 +1,9 @@
 // The browser and stdio server run in separate processes, sharing one SQLite file.
 // Each write compares revisions under the same lock used to save the whole edit.
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { validate } from '../public/model.mjs'
@@ -31,6 +31,7 @@ const summary = 'id, revision, name, updatedAt, source'
 export class Store {
   constructor(home = process.env.DOWNBEAT_HOME || join(homedir(), '.downbeat')) {
     mkdirSync(home, { recursive: true, mode: 0o700 })
+    this.exports = resolve(home, 'exports')
     this.db = new DatabaseSync(join(home, 'downbeat.sqlite'))
     this.db.exec(`
       PRAGMA busy_timeout = 4000;
@@ -50,6 +51,13 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS by_sample ON attachments(hash);
     `)
+  }
+
+  writeMidi(bytes) {
+    mkdirSync(this.exports, { recursive: true, mode: 0o700 })
+    const file = join(this.exports, randomUUID() + '.mid')
+    writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 })
+    return file
   }
 
   close() {

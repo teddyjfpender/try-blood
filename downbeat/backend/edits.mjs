@@ -1,12 +1,12 @@
 import { clip, step, voices } from '../public/model.mjs'
-import { euclidean, scaleNote, transpose } from '../public/sequence.mjs'
+import { euclidean, scaleNote, scales, transpose } from '../public/sequence.mjs'
 import { array, bool, choice, integer, number, object, string } from './schema.mjs'
 import { ProjectError } from './store.mjs'
 
 export const index = integer(0, 7)
 export const projectFields = {
   name: string(64), bpm: integer(60, 200), swing: number(0, 0.75),
-  root: integer(0, 11, 'C=0'), scale: choice(['minor', 'major', 'dorian', 'pentatonic', 'chromatic']),
+  root: integer(0, 11, 'C=0'), scale: choice(scales),
   seed: integer(1, 2147483646, 'Probability seed')
 }
 const unit = number(0, 1)
@@ -16,7 +16,7 @@ const midi = integer(0, 127)
 const position = integer(0, 63)
 const event = {
   notes: array(midi, 6, 'Unique MIDI pitches, defaults to track note'),
-  degrees: array(integer(-64, 64), 6, 'Instead of notes, use zero-based scale degrees. Negative degrees allowed.'),
+  degrees: array(integer(-64, 64), 6, 'Zero-based scale degrees. Negative degrees allowed. Omit notes if using degrees.'),
   octave: integer(-1, 9, 'With degrees, defaults to 3 (C3 = 48)'),
   velocity: number(0.01, 1), gate: number(0.1, 64, 'Sixteenths'), chance: unit,
   repeat: integer(1, 8, 'Hits per step'), shift: number(-0.45, 0.45, 'Sixteenths'),
