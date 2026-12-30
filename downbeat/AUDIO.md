@@ -87,3 +87,9 @@ node downbeat/tests/audio.browser.mjs
 ```
 
 The browser suite starts a temporary local studio and exercises rendered audio, sample timing, automation, mixer isolation and actual AudioWorklet capture. Host scheduling, audio devices, resampling and codec implementations can vary across browsers. Compare timing, level and content instead of expecting byte-identical recordings across machines.
+
+## Speech and pitched pads
+
+**Full phrase** plays the entire trim dry. **Find pauses** runs `db_speech` on the same stereo contour used for transient finding. The Blood pass favours a renewed onset after roughly 55 ms of quiet with around 13 ms of pre-roll. It fills the remaining boundaries at quieter points so the pads still cover the entire sample. This is acoustic segmentation. It does not infer text or word identity. Noise, continuous singing and overlapping speakers all need manual judgement.
+
+**Write phrase** assigns a pad and a signed semitone offset to each attack. A step of *s* semitones plays at rate 2^(*s*/12), so pitching up shortens the sample. Each gate extends to the next attack or the clip end. Solo and scene auditions use a separate temporary transport. The project receives the cuts and ordinary notes only when you apply them. Both spoken studies use the same original AI-generated line. No voice recording leaves the local studio to find boundaries.

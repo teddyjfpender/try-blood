@@ -4,12 +4,13 @@ How can the same instrument handle a drop, a soloist entering against an orchest
 
 Open **Explore**. Listen to the section under each play button, then open an editable copy. Select **Arrange** to hear the complete arc. Compare a change at the same listening level, using Undo or an exported second version. These are original short works. The references below informed the experiments. No recordings or scores from those artists are included.
 
-## Five experiments
+## Six experiments
 
 | Project | What to listen for | Change one thing |
 | --- | --- | --- |
 | Black Meridian · 130 BPM | Runway establishes the pulse. Vacuum frees up the low end. Lift accelerates the surface rhythm into a gap, then Impact restores weight. | Copy a kick into the last beat of Lift. Compare how inevitable the next downbeat feels. |
 | After the Call · 120 BPM | The listener first hears a human-sized phrase in context, then recognizes consonants and vowels as percussion. | Open Message → Sample → Slice editor. Put a cut just before an attack, then just after it. Compare what makes the syllable identifiable. |
+| Postmark · 110 BPM | Listen at 0:44 for a slower reading of the same message, two felt-piano responses and the change in scale as individual words return. | Choose Postcard → Sample → Slice editor. Play the complete line. Try Find pauses, then Write phrase. Repeat a pad at two pitches and leave two slots open. |
 | Relay Static · 144 BPM | An uneven relay, rim and backbeat line up in a different way each bar. | Set the seven-step and fifteen-step parts to sixteen in independent copies. Listen for the loss of phase motion. |
 | Tidal Windows · 32 bars | The violin presents an idea that the piano inherits. The ensemble withdraws in Cadenza. The slowing Harbour makes room for decay. | In Arrange, compare Cadenza with its tempo ramp switched off. In Compose, use the other hand as a guide while moving the top line. |
 | Salt in the Bow · 32 bars | A falling semitone migrates between two parts. Register, overlap and the silence between strokes change the apparent leader. | Solo both parts in turn. In Crossing, move one part an octave and compare the perceived direction of the phrase. |
@@ -31,6 +32,7 @@ These practitioner accounts describe creative priorities. The choices in Downbea
 - [Anyma on staging and narrative](https://www.grammy.com/news/anyma-interview-new-album-the-end-of-genesys-sphere-performance/) suggests treating a set as a succession of changes in perspective. Reserve the brightest lead register and widest texture for a structural arrival.
 - [Lane 8 on album and performance work](https://www.sonicacademy.com/courses/lane-8-interview) and [John Summit on writing for different settings](https://www.grammy.com/news/john-summit-interview-creating-debut-album-comfort-in-chaos/) motivate two passes. First ask whether the harmony and foreground sustain attention at home. Then remove competing attacks around the kick and leave space at each end to mix on a deck. Try Amber Coast for gradual change and Black Meridian for a defined peak.
 - [Fred again.. on Tape Notes](https://tapenotes.co.uk/project/tn75-fred-again) discusses capturing ordinary sounds and recorded moments. In **After the Call** an original synthetic voice supplies a phrase with pauses, a pitch contour and consonants. Replace it with your own authorized recording. Let one complete thought through before chopping it. Preserve a few breaths and match the answer's rhythm to the speaker's stress.
+- [Sony Twain](https://www.viberate.com/artist/sony-twain/) is a further deep-house reference for the intimate end of the brief. No first-hand account of a specific vocal technique was available for this comparison. **Postmark** is an independent experiment. Slowing the source by two semitones lengthens it by about 12%. The extra time pushes the answer later. On the return a cropped vowel gives the keyboard room to finish the gesture.
 
 The [attack detector](dsp/studio.blood) adapts the fast and slow envelope approach from [Bloodshot](https://github.com/anomalyco/bloodshot/blob/db32b92e0ad671c1cc372498ca8d14fad53618c6/src/audio/audio_analysis_levels.blood). It follows stereo mean power, so an attack with opposite left and right polarity survives. A fast rise above 1.25 times the slow envelope suggests a cut. Vowels, background noise and room reflections can fool the detector. Move dividers by ear. The resulting positions belong to the trimmed source and stay editable.
 
@@ -54,6 +56,8 @@ For a longer symphonic programme, sketch a contrast in pace, key, density and in
       + Σ gapPenalty(xᵢ,xᵢ₊₁) + (x₄ − x₁ − 12)²
 
 The first chord omits travel. The gap penalty discourages close intervals low down and adjacent voices more than nine semitones apart. A large leap in one voice therefore costs more than several small motions. This is the minimum at each successive chord. It cannot anticipate a cadence, enforce a particular soprano or guarantee historical counterpoint. Write the melody and bass on separate tracks to control those lines explicitly.
+
+**Developing an idea.** In Compose → Motif, a mirror reflects a scale degree *d* around the selected degree *p* as 2*p* − *d*. Neighbouring degrees can be different numbers of semitones apart. Compare a scale mirror with chromatic Invert. A reverse reading of a note at *t* with duration *g* in a loop of length *L* begins at (*L* − *t* − *g*) modulo *L*. Reflecting the attack alone would put a long note on the wrong side of the beat. The editor rejects collisions, pitches outside the chosen scale for diatonic operations and unrepresentable timing. For counterpoint, send the variation to a second player. Then shorten one answer and listen again for where the two voices compete.
 
 **Phrasing.** Section BPM varies linearly in score position. For a section of N sixteenths, starting at a BPM and ending at b, the time at position x is the integral of 15/BPM.
 

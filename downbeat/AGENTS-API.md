@@ -62,7 +62,7 @@ All indices start at **zero**. Each bar has 16 sixteenth-note steps. Each projec
 | Tool | Use |
 | --- | --- |
 | `list_projects` | Find IDs, names, latest revisions and update times. |
-| `create_project` | Supply a name and optional preset from `empty` (default), `pulse`, `fracture`, `haze`, `echo`, `summit`, `pocket`, `fracture2`, `concerto` or `duet`. |
+| `create_project` | Supply a name and optional preset from `empty` (default), `pulse`, `fracture`, `haze`, `echo`, `summit`, `pocket`, `letters`, `fracture2`, `concerto` or `duet`. |
 | `fork_project` | Give an ID and a new name to copy the latest or a specified revision. |
 | `inspect_project` | Get the arrangement, scale, mixer, instrument parameters and clip lengths and hit counts per scene. |
 | `read_clip` | Get occupied steps for an ID, scene and track. Unlisted steps are rests. |
@@ -159,7 +159,9 @@ A phrase can be resized and edited further in the same operation. Use a separate
 
 ### Automate a transition
 
-Use `concerto` for Tidal Windows, `duet` for Salt in the Bow, `summit` for Black Meridian, `pocket` for After the Call or `fracture2` for Relay Static. The added synth IDs are `grand`, `felt`, `cello`, `strings`, `rumble`, `stack` and `vowel`.
+Use `concerto` for Tidal Windows, `duet` for Salt in the Bow, `summit` for Black Meridian, `pocket` for After the Call, `letters` for Postmark or `fracture2` for Relay Static. The added synth IDs are `grand`, `felt`, `cello`, `strings`, `rumble`, `stack` and `vowel`.
+
+The slice editor writes a vocal phrase as a normal clip. Read it on track 7 in either vocal project. A pad numbered 1–16 in the browser has a zero-based `slice` value of 0–15. Pitch is the track sample's root plus the desired semitone offset. Changing the boundaries will change all sliced clips sharing that track.
 
 For expressive timing, supply `humanize` in `create_project` or `project.humanize` in `edit_project`, from 0 to 1. The seed controls performance details. A section can include `"tempo": [76, 92]`. These are integer start and end BPM in 40–220. Without the pair, that section uses the project BPM. The clock integrates BPM over musical position. Inspect the full arrangement before replacing it. Keep other sections and their envelopes, dry-run the change, then send the same edit at the expected revision. `preview_timeline` uses the resulting clock and `export_midi` writes the tempo map. Scene-only playback uses the base tempo.
 

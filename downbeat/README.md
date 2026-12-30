@@ -18,9 +18,9 @@ To take the instrument offline, run `node downbeat/portable.mjs Downbeat.html` a
 
 ## Listen first
 
-A new library opens on **Black Meridian**. Choose **Explore** for five new scores and the four earlier sessions. Each cover plays a section. **Open project** creates a new, editable copy. The songs use the same synthesis and arrangement engine as your own work. The only bundled sample is a four-second original AI-generated spoken line.
+A new library opens on **Black Meridian**. Choose **Explore** for six new scores and the four earlier sessions. Each cover plays a section. **Open project** creates a new, editable copy. The songs use the same synthesis and arrangement engine as your own work. The only bundled sample is a four-second original AI-generated spoken line.
 
-![Audition five projects before opening editable copies](../docs/explore.png)
+![Audition six projects before opening editable copies](../docs/explore.png)
 
 | Choose | Try this |
 | --- | --- |
@@ -28,6 +28,7 @@ A new library opens on **Black Meridian**. Choose **Explore** for five new score
 | Tidal Windows | Follow the violin theme into the right hand. Click a part in the arrangement to edit it. Listen to the orchestra fall away for the cadenza. |
 | Salt in the Bow | Solo each cello, then bring the two voices together. Use one as a guide while moving the other. |
 | After the Call | Select Message → Sample → Slice editor. Tap the pads and move the boundaries around individual syllables. |
+| Postmark | Play Hush through Reprise in Arrange. The speaker finishes a thought before the felt pianos and pitched fragments answer. |
 | Relay Static | Listen to the shifting relationship between seven, fifteen and sixteen steps. Adjust a clip length to change the repeat period. |
 
 Read the [listening guide and research](RESEARCH.md) for the musical decisions, the maths behind the controls and ways to experiment. The orchestral pieces are short synth reductions. The instrument has eight tracks, eight reusable scenes, a 4/4 grid and up to 256 arranged bars. It has no engraved score, continuous bow control or orchestral sample library.
@@ -41,6 +42,16 @@ In **Compose**, select a scene, a track and an optional guide part. Drag on the 
 The lower strip edits velocity. Click **Step** for timing, repeats, probability and filter. Notes starting together share articulation and gate. For independent note lengths on the same beat, put the parts on separate tracks. The transforms affect the whole clip. **Invert** reflects around the selected onset's first note, **Swell** shapes a phrase and **Voice lead** chooses registers for chords with four distinct pitch classes. Use **Write** with four voices to try it. Undo to compare.
 
 **Scene** loops the clip group at the project tempo. **Song** starts from the cued occurrence. If the selection changed, it starts at the first matching section or the beginning of the song. Select a specific occurrence in Arrange to cue it for Space. In **Arrange**, the curve button on each row sets a start and end tempo between 40 and 220 BPM. A section without an override uses the base tempo. **Feel** introduces repeatable timing and velocity variation. Use zero for a strict pulse.
+
+Select **Motif** to develop a variation. Move the whole line by a scale degree, reflect it around a note, reverse the rhythm and pitches together or halve or double the phrase length. **Offbeat answer** adds a quieter response to a recurring pulse. **Rest before beat** makes room before the chosen step in each bar. Listen with **Solo** or **With scene**. Choose a second track to keep the first part. **Replace clip** commits one undoable change. Choose an empty destination to avoid replacing an existing part.
+
+## Turn a voice note into a rhythm
+
+![Writing a pitched phrase in the slice editor](../docs/voice.png)
+
+1. Open **After the Call → Message → Sample → Slice editor**. Choose **Full phrase** to hear the uncut thought. Try **Find pauses** for speech or **Find attacks** for percussion. Drag the boundaries to keep the consonants you want.
+2. Choose **Write phrase**. Tap a slice to put it in the next slot. Change the pitch before tapping the next pad. **Rest** lets the preceding sound continue. Select any slot to overwrite it. Changing the spacing fits the sixteen slots into one, two or four bars.
+3. Compare **Solo** and **With scene**. **Replace clip** writes the current phrase and the track's boundaries as a single edit. The boundaries affect every clip using slices on that track. Close without applying to discard the draft.
 
 ## From a loop to a production
 
