@@ -6,9 +6,9 @@ https://github.com/user-attachments/assets/06daf97b-3cb0-4131-b103-01d3747999b2
 
 ## Downbeat music studio
 
-[Downbeat](downbeat/README.md) is a separate Blood instrument in this fork. It includes a browser launchpad, synths and sampler, an arrangement editor, a mixer and an [MCP server](downbeat/AGENTS-API.md) for production agents. The existing directory picker works independently.
+[Downbeat](downbeat/README.md) is a separate Blood instrument in this fork. It includes a browser launchpad, a piano roll, 23 synthesized voices, a sampler, a tempo and arrangement editor, a mixer and an [MCP server](downbeat/AGENTS-API.md) for production agents. The existing directory picker works independently.
 
-Run `node downbeat/server.mjs` with Node 22.13 or newer, then open [127.0.0.1:4173](http://127.0.0.1:4173) and press Space.
+Run `node downbeat/server.mjs` with Node 22.13 or newer, then open [127.0.0.1:4173](http://127.0.0.1:4173) and press Space. Choose **Explore** to audition the [five new scores](downbeat/RESEARCH.md).
 
 ## Get started
 

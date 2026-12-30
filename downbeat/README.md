@@ -1,8 +1,8 @@
 # Downbeat
 
-An eight-track instrument for writing electronic music, playing live and working with an agent. Open a session, launch a scene and swap individual clips without losing the clock. Build a song from those scenes or record a live mix.
+An eight-track Blood studio for electronic sets, chamber music, piano scores and live recording. Open a session, launch a scene and swap individual clips without losing the clock. Build a song from those scenes or record a live mix.
 
-![Session view with eight tracks, scene pads and the Bass clip editor](../docs/downbeat.png)
+![Session view with eight tracks, scene pads and the clip editor](../docs/downbeat.png)
 
 ## Play it
 
@@ -16,16 +16,42 @@ Open [the local studio](http://127.0.0.1:4173) and press **Space**. No install, 
 
 To take the instrument offline, run `node downbeat/portable.mjs Downbeat.html` and open that file. The [portable build](PORTABLE.md) includes the instrument, fonts, audio code and WebAssembly. It uses a separate browser library. Exchange **Project with samples** files to move between editions. MCP works with the local server edition.
 
+## Listen first
+
+A new library opens on **Black Meridian**. Choose **Explore** for five new scores and the four earlier sessions. Each cover plays a section. **Open project** creates a new, editable copy. The songs use the same synthesis and arrangement engine as your own work. The only bundled sample is a four-second original AI-generated spoken line.
+
+![Audition five projects before opening editable copies](../docs/explore.png)
+
+| Choose | Try this |
+| --- | --- |
+| Black Meridian | In Arrange, play Lift through Impact. Compare the kick and bass alone, then unmute the seven-oscillator lead. |
+| Tidal Windows | Follow the violin theme into the right hand. Click a part in the arrangement to edit it. Listen to the orchestra fall away for the cadenza. |
+| Salt in the Bow | Solo each cello, then bring the two voices together. Use one as a guide while moving the other. |
+| After the Call | Select Message → Sample → Slice editor. Tap the pads and move the boundaries around individual syllables. |
+| Relay Static | Listen to the shifting relationship between seven, fifteen and sixteen steps. Adjust a clip length to change the repeat period. |
+
+Read the [listening guide and research](RESEARCH.md) for the musical decisions, the maths behind the controls and ways to experiment. The orchestral pieces are short synth reductions. The instrument has eight tracks, eight reusable scenes, a 4/4 grid and up to 256 arranged bars. It has no engraved score, continuous bow control or orchestral sample library.
+
+## Write a part
+
+![The piano roll for the soloist in Tidal Windows](../docs/compose.png)
+
+In **Compose**, select a scene, a track and an optional guide part. Drag on the grid to draw notes. Drag an existing note to move it or its right edge to change the length. Hold Alt and drag to copy. Right-click to erase or select a note and use Delete. Arrow keys move a selected note by one step or semitone. Shift changes length or octave. Alt copies. On small screens, toggle Draw to Scroll to pan. **Fold** hides unused pitches outside the scale. **Scale** snaps new notes to the key.
+
+The lower strip edits velocity. Click **Step** for timing, repeats, probability and filter. Notes starting together share articulation and gate. For independent note lengths on the same beat, put the parts on separate tracks. The transforms affect the whole clip. **Invert** reflects around the selected onset's first note, **Swell** shapes a phrase and **Voice lead** chooses registers for chords with four distinct pitch classes. Use **Write** with four voices to try it. Undo to compare.
+
+**Scene** loops the clip group at the project tempo. **Song** starts from the cued occurrence. If the selection changed, it starts at the first matching section or the beginning of the song. Select a specific occurrence in Arrange to cue it for Space. In **Arrange**, the curve button on each row sets a start and end tempo between 40 and 220 BPM. A section without an override uses the base tempo. **Feel** introduces repeatable timing and velocity variation. Use zero for a strict pulse.
+
 ## From a loop to a production
 
-1. Start with **Neon Hours** or open the project name and choose **New project**. **Cold Signal** explores irregular drums, **Cut Glass** uses syncopation and **Amber Coast** layers softer chords. These are original, editable studies built from synthesized sounds.
+1. Choose **Explore → Neon Hours** for a driving house session or start with **Blank project**. **Cold Signal** explores irregular drums, **Cut Glass** uses syncopation and **Amber Coast** layers softer chords. These are original, editable studies built from synthesized sounds.
 2. In **Session**, launch a whole row with its name. Click a pad to swap a single track on the next chosen launch boundary. Shift-click to edit silently. Drag to copy. An empty pad opens a blank clip. The bright pads show which clips are active. Choose **Scenes → Capture active clips** to save a combination to a row.
 3. Select the bass and try **Write**. Pick four scale degrees and audition a bass phrase. Reuse those degrees for chords or arpeggios on other tracks. Change the voicing, rotation, density and variation. Accepting a phrase replaces that clip and leaves ordinary editable steps.
 4. Use **Steps** to add or remove hits and drag the bars underneath for dynamics. Click a step number or right-click a hit to program up to six pitches, length, timing offset, probability, repeated hits and a cutoff override. **Piano roll** edits individual pitches. Clip lengths of 1–64 steps let different tracks cycle at different rates.
-5. Use **Sample** to record a short microphone take or drop in your own audio. Trim and reverse it, map it over 16 slices or estimate tempo and fit a loop using pitch-preserving stretch or varispeed. **Record** in the top bar overdubs pads, keys and MIDI onto the currently playing clips.
+5. Use **Sample** to record a short microphone take or drop in your own audio. Trim and reverse it, map it over 16 slices with **Find attacks**, or estimate tempo and fit a loop using pitch-preserving stretch or varispeed. **Record** in the top bar overdubs pads, keys and MIDI onto the currently playing clips.
 6. In **Arrange**, reorder sections and set their lengths. Open the curve button on a section to automate master level, filter or crossfader between two values. Section changes restart each clip from its beginning. **Mixer** and **Perform** preserve the current playback mode.
 7. Assign tracks to A, B or THRU in **Mixer**. Try a filter sweep, delay and a held beat repeat in **Perform**. **Live WAV** captures what you perform. The transport stop button silences playback. End the recording separately to download it.
-8. **Export** bounces the arranged song, the selected scene or the active clips. Choose stereo WAV, an isolated processed stem, Standard MIDI or a project with every embedded sample. For stems, repeat the export for each source. The song export follows Arrange. Active clips renders your current combination from the start of the patterns. Use Live WAV to capture the timing of every launch and gesture.
+8. **Export** bounces the arranged song, the selected scene or the active clips. Choose stereo WAV, an isolated processed stem, Standard MIDI or a project with every embedded sample. For stems, repeat the export for each source. The song export follows Arrange. Active clips renders your current combination from the start of the patterns. Use Live WAV to capture the timing of every launch and gesture. For a stereo WAV, choose Preserve mix or a loudness target. The report shows measured LUFS and estimated true peak. Gain can be capped to preserve headroom.
 
 See the [audio guide](AUDIO.md) for routing, precision, sample and capture limits, and the [MIDI guide](MIDI.md) for controller and interchange details.
 
@@ -59,7 +85,7 @@ codex mcp add downbeat -- node "$PWD/downbeat/mcp.mjs"
 
 Try this request in a session with the Downbeat tools enabled.
 
-> Inspect Neon Hours and fork a mix. Propose a four-bar chord and bass change for the break, keeping both voices on matching degrees. Dry-run the edits together, then save the variation to the fork. Check the build for silent tracks, preview the section automation and summarize what changed.
+> Inspect Black Meridian and fork a mix. Propose a four-bar chord and bass change for Vacuum, keeping both voices on matching degrees. Dry-run the edits together, then save the variation to the fork. Check the build for silent tracks, preview the section automation and summarize what changed.
 
 To try the complete workflow without configuring a client, run `node downbeat/examples/night-ferry.mjs` from the repository root. Import `Night-Ferry.downbeat.json` and press Play in **Arrange**. The [example](examples/night-ferry.mjs) uses MCP to write an original 44-bar project in a temporary library.
 
@@ -67,7 +93,7 @@ The [MCP guide](AGENTS-API.md) covers setup for other clients, the tool referenc
 
 ## Build and check
 
-Blood owns synthesis, the room impulse, the clock, chance rolls, scale and chord voicing, arrangement lookup, automation, tempo estimation, the master spectrum and pitch-preserving fit. The browser hosts the audio graph, input, rendering and file exchange. The Node service and MCP process share validation, project revisions and the same compiled timing and phrase code.
+Blood owns all 23 synthesized instruments, the room impulse, score clock and tempo maps, chance rolls, scale and chord voicing, arrangement lookup, automation, tempo estimation, spectrum, transient detection, loudness, peak estimation and pitch-preserving fit. Bloodshot provided the reference for the attack detector and the underlying audio library used for mastering. The browser hosts the audio graph, input, rendering and file exchange. The Node service and MCP process share validation, project revisions and the same compiled timing and phrase code.
 
 The checked-in WebAssembly was built from the independent [Blood package](dsp/package.blood). Use Blood 0.0.23 (`304e45c1`), Clang and wasm-ld. Set `BLOOD`, `BLOOD_CC` or `BLOOD_WASM_LD` when those executables are outside PATH.
 
@@ -81,9 +107,10 @@ For optional browser tests, install Playwright separately and set `CHROMIUM` to 
 ```sh
 node downbeat/tests/audio.browser.mjs
 node downbeat/tests/studio.browser.mjs
+node downbeat/tests/compose.browser.mjs
 node downbeat/tests/mcp.browser.mjs
 node downbeat/tests/portable.browser.mjs
 node downbeat/tests/song.browser.mjs
 ```
 
-The compiler and runtime carry the [Blood MIT notice](BLOOD-LICENSE.txt). The bundled Latin subsets of Inter, Space Grotesk and DM Mono ship with their OFL notices in [public/fonts](public/fonts).
+The compiler and runtime carry the [Blood MIT notice](BLOOD-LICENSE.txt). The envelope follower retains the [Bloodshot MIT notice](BLOODSHOT-LICENSE.txt). The bundled Latin subsets of Inter, Space Grotesk and DM Mono ship with their OFL notices in [public/fonts](public/fonts).

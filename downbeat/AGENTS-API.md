@@ -62,7 +62,7 @@ All indices start at **zero**. Each bar has 16 sixteenth-note steps. Each projec
 | Tool | Use |
 | --- | --- |
 | `list_projects` | Find IDs, names, latest revisions and update times. |
-| `create_project` | Supply a name and optional preset from `empty` (default), `pulse`, `fracture`, `haze`, `echo`. |
+| `create_project` | Supply a name and optional preset from `empty` (default), `pulse`, `fracture`, `haze`, `echo`, `summit`, `pocket`, `fracture2`, `concerto` or `duet`. |
 | `fork_project` | Give an ID and a new name to copy the latest or a specified revision. |
 | `inspect_project` | Get the arrangement, scale, mixer, instrument parameters and clip lengths and hit counts per scene. |
 | `read_clip` | Get occupied steps for an ID, scene and track. Unlisted steps are rests. |
@@ -159,6 +159,27 @@ A phrase can be resized and edited further in the same operation. Use a separate
 
 ### Automate a transition
 
+Use `concerto` for Tidal Windows, `duet` for Salt in the Bow, `summit` for Black Meridian, `pocket` for After the Call or `fracture2` for Relay Static. The added synth IDs are `grand`, `felt`, `cello`, `strings`, `rumble`, `stack` and `vowel`.
+
+For expressive timing, supply `humanize` in `create_project` or `project.humanize` in `edit_project`, from 0 to 1. The seed controls performance details. A section can include `"tempo": [76, 92]`. These are integer start and end BPM in 40–220. Without the pair, that section uses the project BPM. The clock integrates BPM over musical position. Inspect the full arrangement before replacing it. Keep other sections and their envelopes, dry-run the change, then send the same edit at the expected revision. `preview_timeline` uses the resulting clock and `export_midi` writes the tempo map. Scene-only playback uses the base tempo.
+
+To change the cuts of an existing voice sample without replacing its audio, include a track patch such as the following in `edit_project`.
+
+```json
+{
+  "tracks": [
+    {
+      "track": 7,
+      "sample": {
+        "cuts": [0.05,0.12,0.16,0.21,0.25,0.29,0.34,0.41,0.53,0.63,0.68,0.72,0.8,0.85,0.91]
+      }
+    }
+  ]
+}
+```
+
+The 15 interior positions are fractions of the trimmed source. Keep them ascending with at least 0.0001 between adjacent points, including the endpoints 0 and 1. Omitted cuts on a new sample default to equal widths. Patching cuts affects every clip using that track.
+
 Give a section an `automation` object to move a master control between two values. For example, this entry opens a low-pass filter and brings deck B into the mix while deck A keeps playing.
 
 ```json
@@ -178,3 +199,7 @@ To verify this example as the opening section, pass `"automationTicks": [0, 15, 
 Run `node --test downbeat/tests/mcp.test.mjs` from the repository root. The test launches real stdio and HTTP subprocesses against temporary libraries. It exercises discovery, validation, dry runs, sequencing, MIDI export, browser updates, concurrent writes and history recovery.
 
 With Playwright and Chromium installed, run `node downbeat/tests/mcp.browser.mjs` to exercise the studio itself. Set `CHROMIUM` to the executable path if it differs from `/usr/bin/chromium`. The test drives a tempo edit while an agent is writing, checks that both mixes survive, and verifies sample replacement and undo. It also checks that ordinary edits reuse audio already saved on that track. Full reads and exported project files still contain the original audio.
+
+## Future work
+
+[Live pattern editing in Blood](LIVE-CODING.md) describes a proposed code view and event-level MCP operations. The current API changes saved project data. It cannot execute live code or start a transport.
