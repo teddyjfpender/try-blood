@@ -129,7 +129,7 @@ class Channel {
   }
 
   update(set, track, master, audible) {
-    this.trigger = track.voice === 'kick' && audible
+    this.audible = audible && track.gain > 0 && busGain(track.bus, master.crossfade) > 0
     this.kick = track.voice === 'kick'
     this.depth = master.pump
     if (this.base !== track.cutoff) {
@@ -141,7 +141,8 @@ class Channel {
     set(this.input.Q, -3 + track.resonance * 18)
     set(this.low.gain, track.low)
     set(this.mid.gain, track.mid)
-    set(this.high.gain, track.high)
+    const tilt = track.voice === 'sample' ? (track.tone - 0.5) * 18 : 0
+    set(this.high.gain, track.high + tilt)
     this.drive.update(set, track.drive)
     set(this.pan.pan, track.pan)
     set(this.fader.gain, audible ? track.gain * busGain(track.bus, master.crossfade) : 0)
@@ -149,8 +150,11 @@ class Channel {
     set(this.echo.gain, track.delay)
   }
 
-  lock(time, value = this.base) {
-    this.input.frequency.setTargetAtTime(this.cutoff(value), time, 0.003)
+  lock(time, value) {
+    // A lane without step locks can keep its filter at control rate.
+    if (value === undefined && !this.locked) return
+    this.locked = true
+    this.input.frequency.setTargetAtTime(this.cutoff(value ?? this.base), time, 0.003)
   }
 
   duck(time, bpm) {
@@ -163,6 +167,7 @@ class Channel {
   reset(time) {
     this.input.frequency.cancelScheduledValues(time)
     this.lock(time)
+    this.locked = false
     this.pump.gain.cancelScheduledValues(time)
     this.pump.gain.setTargetAtTime(1, time, 0.003)
   }
@@ -227,6 +232,13 @@ export class Rack {
     for (const lane of this.channels) lane.reset(this.ctx.currentTime)
     // Discard the feedback loop and reverb tail so the next transport
     // starts clean, including after changing projects during playback.
+    // Keep the short de-click release out of the freshly cleared sends.
+    const now = this.ctx.currentTime
+    for (const input of [this.room, this.echo]) {
+      input.gain.cancelScheduledValues(now)
+      input.gain.setValueAtTime(0, now)
+      input.gain.setValueAtTime(1, now + 0.015)
+    }
     this.fx.dispose()
     this.fx = effects(this.ctx, this)
     this.fx.update(this.set, this.settings, this.bpm)

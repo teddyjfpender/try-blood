@@ -117,23 +117,26 @@ export class Sources {
   playSample(source, volume, track, event, note, time) {
     const item = this.samples[event.track]
     const sample = track.sample
-    if (!item?.buffer || !sample || item.data !== sample.data) return false
+    if (!item?.buffer || !sample || item.data !== sample.data) return 0
     source.buffer = sample.reverse ? (item.reversed ??= reverse(this.ctx, item.buffer)) : item.buffer
     const region = sampleRegion(sample, event.slice, source.buffer.duration)
     const rate = 2 ** ((note + track.tune - sample.root) / 12)
     source.playbackRate.value = rate
     const seconds = Math.min(event.duration, region.length / rate)
-    if (seconds * this.ctx.sampleRate < 2) return false
+    if (seconds * this.ctx.sampleRate < 2) return 0
     const attack = Math.min(seconds * 0.8, Math.max(0.0015, track.attack))
     const end = Math.max(attack, seconds - Math.min(0.032, seconds * 0.2))
     // Keep the transient and soften cuts at arbitrary slice boundaries.
     const gain = volume.gain.value
     volume.gain.setValueAtTime(0, time)
     volume.gain.linearRampToValueAtTime(gain, time + attack)
-    volume.gain.setValueAtTime(gain, time + end)
+    const sustain = gain * 0.5
+    const slope = track.decay * 0.5
+    volume.gain.setTargetAtTime(sustain, time + attack, slope)
+    volume.gain.setValueAtTime(sustain * (1 + Math.exp((attack - end) / slope)), time + end)
     volume.gain.linearRampToValueAtTime(0, time + seconds)
     source.start(time, region.offset)
     source.stop(time + seconds)
-    return true
+    return seconds
   }
 }

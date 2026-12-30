@@ -4,10 +4,10 @@ import {wav} from './wav.mjs'
 import {Recorder} from './recorder.mjs'
 export {decodeSample} from './source.mjs'
 
-function release({source, volume}, now) {
+function release({source, volume, end}, now) {
   volume.gain.cancelScheduledValues(now)
   volume.gain.setTargetAtTime(0, now, 0.002)
-  source.stop(now + 0.012)
+  source.stop(Math.min(end, now + 0.012))
 }
 
 export class Engine {
@@ -20,6 +20,7 @@ export class Engine {
     this.analyser = this.rack.analyser
     this.meters = this.rack.channels.map(channel => channel.meter)
     this.active = new Set()
+    this.polyphony = Array.from({length:8}, () => [])
     this.update(project)
   }
 
@@ -42,28 +43,60 @@ export class Engine {
   play(event) {
     const {ctx, project} = this
     const track = project.tracks[event.track]
+    const lane = this.rack.channels[event.track]
+    // A muted key track can still drive the ducking envelope in a stem.
+    // Retain muted voices live so an unmute mid-note reveals the sustain.
+    if (!this.live && !lane.audible) {
+      if (lane.trigger) this.rack.hit(event.track, event.time, event.cutoff)
+      return
+    }
+    const {notes} = event
+    // Render every member of a chord before scheduling its first note.
+    // Cold buffer-cache misses must not strum a chord at live-input time.
+    const buffers = track.voice === 'sample' ? null : notes.map(note => {
+      const seed = project.seed ^ ((1 + event.track) * 18233 + note * 9283)
+      return this.sources.synth(track, note, event.duration, seed)
+    })
     const time = Math.max(ctx.currentTime, event.time)
     const input = this.rack.hit(event.track, time, event.cutoff)
-    if (this.stem !== null && event.track !== this.stem) return
     const playing = []
-    for (const note of event.notes) {
+    const laneVoices = this.polyphony[event.track].filter(v => v.end > time)
+    this.polyphony[event.track] = laneVoices
+    for (const [i, note] of notes.entries()) {
       const source = ctx.createBufferSource()
       const volume = ctx.createGain()
-      volume.gain.value = event.velocity / Math.sqrt(event.notes.length)
-      if (track.voice === 'sample') {
-        if (!this.sources.playSample(source, volume, track, event, note, time)) continue
-      } else {
-        const seed = project.seed ^ ((1 + event.track) * 18233 + note * 9283)
-        source.buffer = this.sources.synth(track, note, event.duration, seed)
+      volume.gain.value = event.velocity / Math.sqrt(notes.length)
+      let seconds
+      if (buffers) {
+        source.buffer = buffers[i]
+        seconds = source.buffer.duration
         source.start(time)
+      } else {
+        seconds = this.sources.playSample(source, volume, track, event, note, time)
+        if (!seconds) continue
       }
-      source.connect(volume).connect(input)
+      // Spread chords before the channel's pan stage, leaving single notes
+      // in the centre and respecting hard-left or hard-right bus placement.
+      if (buffers && notes.length > 1 && !lane.kick) {
+        const spread = ctx.createStereoPanner()
+        spread.pan.value = (2 * i / (notes.length - 1) - 1) * 0.37
+        source.connect(volume).connect(spread).connect(input)
+      } else {
+        source.connect(volume).connect(input)
+      }
+      // Bound retrigger piles on long gates. Use the same oldest-note
+      // release policy in real time and offline, including the short fade.
+      if (laneVoices.length >= 32) release(laneVoices.shift(), time)
+      const voice = {source, volume, end:time + seconds}
+      laneVoices.push(voice)
       if (this.live) {
-        const voice = {source, volume}
         playing.push(voice)
         this.active.add(voice)
         source.onended = () => {
           this.active.delete(voice)
+          const current = this.polyphony[event.track]
+          const index = current?.indexOf(voice) ?? -1
+          if (index >= 0) current.splice(index, 1)
           source.disconnect()
           volume.disconnect()
         }
@@ -88,6 +121,7 @@ export class Engine {
   stop() {
     for (const voice of this.active) release(voice, this.ctx.currentTime)
     this.active.clear()
+    this.polyphony.forEach(voices => { voices.length = 0 })
     this.rack.reset()
   }
 
@@ -96,6 +130,7 @@ export class Engine {
     this.recording = null
     for (const voice of this.active) voice.source.stop()
     this.active.clear()
+    this.polyphony = []
     this.rack.dispose()
     this.sources.cache.clear()
     this.sources.samples = []
