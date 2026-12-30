@@ -1,0 +1,264 @@
+namespace downbeat
+
+// Adapted from the audio package pinned by Bloodshot, Copyright (c) 2026
+// Anomaly, MIT license in ../BLOOD-LICENSE.txt. The K weighting and 4x
+// polyphase FIR are from anomalyco/blood pkg/audio/dsp/dynamics.blood at
+// f3fc22cb0beab5bef698feaf274a7d472deb61af. Here we stream planar audio
+// through fixed-size scratch, keep both gates, and flush the FIR tail.
+
+@derive(Copy)
+priv struct KWeightBiquad {
+    b0: f64
+    b1: f64
+    b2: f64
+    a1: f64
+    a2: f64
+    z1: f64 = 0.0
+    z2: f64 = 0.0
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn KWeightBiquad.step(mut f: KWeightBiquad, x: f64) -> f64 {
+    let y = f.b0 * x + f.z1
+    f.z1 = f.b1 * x - f.a1 * y + f.z2
+    f.z2 = f.b2 * x - f.a2 * y
+    y
+}
+
+/// Stage 1 BS.1770-4 pre-filter (acoustic head high-shelf): the exact 48 kHz coefficients, otherwise
+/// the bilinear transform of the same analog prototype at `sr` (24 kHz, 44.1 kHz, 96 kHz, ...).
+@budget(max_heap_allocs: 0)
+priv fn k_weight_stage1(sr: u32) -> KWeightBiquad {
+    if sr == 48000u32 {
+        return KWeightBiquad { b0: 1.53512485958697, b1: -2.69169618940638, b2: 1.19839281085285, a1: -1.69065929318241, a2: 0.73248077421585 }
+    }
+    let fs = sr.to_f64()
+    let f0 = 1681.974450955533
+    let q = 0.7071752369554196
+    let k = std.f64.tan(std.f64.PI * f0 / fs)
+    let vh = std.f64.pow(10.0, 3.999843853973347 / 20.0)
+    let vb = std.f64.pow(vh, 0.4996667741545416)
+    let a0 = 1.0 + k / q + k * k
+    KWeightBiquad { b0: (vh + vb * k / q + k * k) / a0, b1: 2.0 * (k * k - vh) / a0, b2: (vh - vb * k / q + k * k) / a0, a1: 2.0 * (k * k - 1.0) / a0, a2: (1.0 - k / q + k * k) / a0 }
+}
+
+/// Stage 2 BS.1770-4 RLB high-pass weighting filter, exact at 48 kHz and bilinear-derived elsewhere.
+@budget(max_heap_allocs: 0)
+priv fn k_weight_stage2(sr: u32) -> KWeightBiquad {
+    if sr == 48000u32 {
+        return KWeightBiquad { b0: 1.0, b1: -2.0, b2: 1.0, a1: -1.99004745483398, a2: 0.99007225036621 }
+    }
+    let fs = sr.to_f64()
+    let f0 = 38.13547087602444
+    let q = 0.5003270373238773
+    let k = std.f64.tan(std.f64.PI * f0 / fs)
+    let a0 = 1.0 + k / q + k * k
+    KWeightBiquad { b0: 1.0 / a0, b1: -2.0 / a0, b2: 1.0 / a0, a1: 2.0 * (k * k - 1.0) / a0, a2: (1.0 - k / q + k * k) / a0 }
+}
+
+priv const TP_FIR_P1: [f64; 12] = [-0.001222644522, 0.006816039766, -0.021591465532, 0.055688593945, -0.144771881999, 0.879320459384, 0.304509200873, -0.116300742968, 0.056051316162, -0.025776200864, 0.009960170894, -0.002682845139]
+priv const TP_FIR_P2: [f64; 12] = [-0.000877961502, 0.006791864312, -0.023533827844, 0.062718685021, -0.158411792641, 0.601494718666, 0.649321430256, -0.200498239555, 0.095047075585, -0.044799060729, 0.018304088323, -0.005556979892]
+priv const TP_FIR_P3: [f64; 12] = [0.0, 0.003248952176, -0.012621257018, 0.035163408029, -0.088115830511, 0.271476819982, 0.913892583989, -0.175934354797, 0.080460957033, -0.038569045286, 0.016517717384, -0.005519950981]
+
+/// Builds 12 pre-rotated 12-tap FIR rows (`rot[head * 12 + j] = coefs[(head + 12 - j) % 12]`)
+/// so per-sample 4x true-peak evaluation executes 12 contiguous FMAs with zero `% 12` modulos.
+@budget(max_heap_allocs: 0)
+priv fn tp_build_rot(coefs: [f64; 12]) -> [f64; 144] {
+    let rot: [f64; 144] = [0.0; 144]
+    for head in 0..12 {
+        let base = head * 12
+        for j in 0..12 { rot[base + j] = coefs[(head + 12 - j) % 12] }
+    }
+    rot
+}
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn tp_dot12_rot(hist: [f64; 12], rot: [f64; 144], b: u64) -> f64 {
+    assert b <= 132
+    hist[0] * rot[b] + hist[1] * rot[b + 1] + hist[2] * rot[b + 2] + hist[3] * rot[b + 3]
+        + hist[4] * rot[b + 4] + hist[5] * rot[b + 5] + hist[6] * rot[b + 6] + hist[7] * rot[b + 7]
+        + hist[8] * rot[b + 8] + hist[9] * rot[b + 9] + hist[10] * rot[b + 10] + hist[11] * rot[b + 11]
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn tp_step_stereo(mut hist_l: [f64; 12], mut hist_r: [f64; 12], mut head: u64, xl: f64, xr: f64, r1: [f64; 144], r2: [f64; 144], r3: [f64; 144]) -> f64 {
+    assert head < 12
+    head = if head + 1 == 12 { 0 } else { head + 1 }
+    hist_l[head] = xl
+    hist_r[head] = xr
+    let b = head * 12
+    let pk = if xl.abs() > xr.abs() { xl.abs() } else { xr.abs() }
+    let p1l = tp_dot12_rot(hist_l, r1, b).abs()
+    let p2l = tp_dot12_rot(hist_l, r2, b).abs()
+    let p3l = tp_dot12_rot(hist_l, r3, b).abs()
+    let p1r = tp_dot12_rot(hist_r, r1, b).abs()
+    let p2r = tp_dot12_rot(hist_r, r2, b).abs()
+    let p3r = tp_dot12_rot(hist_r, r3, b).abs()
+    if p1l > pk { pk = p1l }
+    if p2l > pk { pk = p2l }
+    if p3l > pk { pk = p3l }
+    if p1r > pk { pk = p1r }
+    if p2r > pk { pk = p2r }
+    if p3r > pk { pk = p3r }
+    pk
+}
+
+// A meter is owned by one export. Its first 40 values hold the running
+// quantities, four biquad delay pairs and two 12-frame rings. Each complete
+// 100 ms hop appends one energy value. No song-sized PCM copy is required.
+priv const METER_PREFIX: u64 = 40
+
+priv fn recall_filter(mut f: KWeightBiquad, state: [f64], offset: u64) {
+    f.z1 = state[offset]
+    f.z2 = state[offset + 1]
+}
+
+priv fn save_filter(f: KWeightBiquad, mut state: [f64], offset: u64) {
+    state[offset] = f.z1
+    state[offset + 1] = f.z2
+}
+
+// Frame count and sample rate are validated on both sides of the Wasm ABI.
+// last=1 appends zeros only to the FIR, never to the integrated loudness.
+@export("db_meter")
+pub fn meter_chunk(mut state: [f64], left: [f32], right: [f32], sr: u32, last: u32) -> i32 {
+    if state.len() < METER_PREFIX || left.len() != right.len() || sr < 8000 || sr > 192000 { return 0 }
+    let hop = (sr / 10).to_u64()
+    if state[0] < 0.0 || state[0] > (state.len() - METER_PREFIX).to_f64()
+        || state[1] < 0.0 || state[1] >= hop.to_f64() || state[5] < 0.0 || state[5] >= 12.0 { return 0 }
+    let count = state[0].to_u64()
+    let used = state[1].to_u64()
+    let energy = state[2]
+    let peak = state[3]
+    let samples = state[4]
+    let head = state[5].to_u64()
+    if count + (used + left.len()) / hop > state.len() - METER_PREFIX { return 0 }
+    let l1 = k_weight_stage1(sr)
+    let l2 = k_weight_stage2(sr)
+    let r1 = l1
+    let r2 = l2
+    recall_filter(mut l1, state, 8)
+    recall_filter(mut l2, state, 10)
+    recall_filter(mut r1, state, 12)
+    recall_filter(mut r2, state, 14)
+    let history_l: [f64; 12] = [0.0; 12]
+    let history_r: [f64; 12] = [0.0; 12]
+    for i in 0u64..12 {
+        history_l[i] = state[16 + i]
+        history_r[i] = state[28 + i]
+    }
+    let c1 = tp_build_rot(TP_FIR_P1)
+    let c2 = tp_build_rot(TP_FIR_P2)
+    let c3 = tp_build_rot(TP_FIR_P3)
+    for i in 0u64..left.len() {
+        let l = left[i].to_f64()
+        let r = right[i].to_f64()
+        if !std.f64.is_finite(l) || !std.f64.is_finite(r) { return 0 }
+        samples = std.f64.max(samples, std.f64.max(l.abs(), r.abs()))
+        let reconstructed = tp_step_stereo(mut history_l, mut history_r, mut head, l, r, c1, c2, c3)
+        peak = std.f64.max(peak, reconstructed)
+        let kl = l2.step(l1.step(l))
+        let kr = r2.step(r1.step(r))
+        energy += kl * kl + kr * kr
+        used += 1
+        if used == hop {
+            state[METER_PREFIX + count] = energy / hop.to_f64()
+            count += 1
+            energy = 0.0
+            used = 0
+        }
+    }
+    if last != 0 {
+        for i in 0u64..11 {
+            let reconstructed = tp_step_stereo(mut history_l, mut history_r, mut head, 0.0, 0.0, c1, c2, c3)
+            peak = std.f64.max(peak, reconstructed)
+        }
+    }
+    state[0] = count.to_f64()
+    state[1] = used.to_f64()
+    state[2] = energy
+    state[3] = peak
+    state[4] = samples
+    state[5] = head.to_f64()
+    save_filter(l1, mut state, 8)
+    save_filter(l2, mut state, 10)
+    save_filter(r1, mut state, 12)
+    save_filter(r2, mut state, 14)
+    for i in 0u64..12 {
+        state[16 + i] = history_l[i]
+        state[28 + i] = history_r[i]
+    }
+    1
+}
+
+// A 400 ms block every 100 ms. Compute both the -70 LUFS gate and the
+// relative -10 LU gate on each gain pass. A gain change can move quiet
+// blocks over the absolute threshold. Do not just add gain to the result.
+priv fn integrated(state: [f64], multiplier: f64) -> f64 {
+    if state[0] < 4.0 { return -120.0 }
+    let count = state[0].to_u64()
+    let scale = 0.25 * multiplier * multiplier
+    let threshold = std.f64.pow(10.0, (-70.0 + 0.691) / 10.0)
+    let mean: f64 = 0.0
+    for pass in 0u64..2 {
+        let sum: f64 = 0.0
+        let n = 0u64
+        for i in METER_PREFIX..(METER_PREFIX + count - 3) {
+            let z = (state[i] + state[i+1] + state[i+2] + state[i+3]) * scale
+            if z > threshold {
+                sum += z
+                n += 1
+            }
+        }
+        if n == 0 { return -120.0 }
+        mean = sum / n.to_f64()
+        threshold = std.f64.max(threshold, mean * 0.1)
+    }
+    -0.691 + 10.0 * std.f64.log10(mean)
+}
+
+// A zero target means preserve the mix. Use one linked gain for both
+// channels. Reserve 1 dB for potential inter-sample overshoots and never
+// add more than 24 dB. No clipping or compressor is used to chase a number.
+@export("db_master")
+pub fn meter_finish(mut state: [f64], target: f64) -> i32 {
+    if state.len() < METER_PREFIX || state[0] < 0.0 || state[0] > (state.len() - METER_PREFIX).to_f64() { return 0 }
+    if target != 0.0 && (target < -30.0 || target > -6.0 || !std.f64.is_finite(target)) { return 0 }
+    let input = integrated(state, 1.0)
+    let requested = if target == 0.0 || input <= -120.0 { 0.0 } else { target - input }
+    let room = if state[3] > 0.0 { -1.0 - 20.0 * std.f64.log10(state[3]) } else { 24.0 }
+    let gain = if target == 0.0 { 0.0 } else { std.f64.min(std.f64.min(requested, room), 24.0) }
+    let scale = std.f64.pow(10.0, gain / 20.0)
+    state[6] = input
+    state[7] = if gain == 0.0 { input } else { integrated(state, scale) }
+    state[8] = gain
+    state[9] = scale
+    state[10] = if gain < requested { 1.0 } else { 0.0 }
+    1
+}
+
+test "stereo 997 Hz at half scale measures minus six and reaches minus sixteen" {
+    let samples = Vec.filled<f32>(19200, 0.0)
+    let state = Vec.filled<f64>(44, 0.0)
+    for i in 0u64..19200 {
+        samples[i] = (0.5 * wave(997.0 * i.to_f64() / 48000.0)).to_f32()
+    }
+    assert meter_chunk(mut state.slice_mut(0, 44), samples.view_of(), samples.view_of(), 48000, 1) == 1
+    assert meter_finish(mut state.slice_mut(0, 44), -16.0) == 1
+    assert state[0] == 4.0
+    assert std.f64.abs(state[6] + 6.02) < 0.1
+    assert std.f64.abs(state[7] + 16.0) < 0.001
+    assert state[3] >= state[4] && state[4] > 0.49
+    assert state[8] < -9.8 && state[10] == 0.0
+}
+
+test "meter rejects truncated state, channel mismatch and invalid gains" {
+    let samples = Vec.filled<f32>(4800, 0.0)
+    let state = Vec.filled<f64>(41, 0.0)
+    assert meter_chunk(mut state.slice_mut(0, 40), samples.view_of(), samples.view_of(), 48000, 0) == 0
+    assert meter_chunk(mut state.slice_mut(0, 41), samples.view_of(), samples.slice(0, 20), 48000, 0) == 0
+    assert meter_finish(mut state.slice_mut(0, 41), -44.0) == 0
+}

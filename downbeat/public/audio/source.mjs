@@ -52,8 +52,10 @@ function reverse(ctx, buffer) {
 // Slice numbers always refer to the forward waveform. Reverse changes the
 // direction of that selected region, never the position of the chop.
 export function sampleRegion(sample, slice, duration) {
-  const width = (sample.end - sample.start) / (slice === undefined ? 1 : 16)
-  const start = sample.start + (slice ?? 0) * width
+  const left = slice === undefined ? 0 : sample.cuts?.[slice-1] ?? slice / 16
+  const right = slice === undefined ? 1 : sample.cuts?.[slice] ?? (slice+1) / 16
+  const width = (sample.end - sample.start) * (right-left)
+  const start = sample.start + left * (sample.end - sample.start)
   const offset = sample.reverse ? 1 - start - width : start
   return {offset: Math.max(0, offset) * duration, length: width * duration}
 }
@@ -83,19 +85,26 @@ export class Sources {
     await Promise.all(this.samples.map(item => item?.ready))
   }
 
-  synth(track, note, duration, seed) {
+  synth(track, note, duration, seed, velocity = 0.75) {
     const {sampleRate: rate} = this.ctx
     const {attack, decay, tone, tune} = track
     const id = voices.indexOf(track.voice)
     // Percussion rings out for a natural tail after key-up, but short gates
     // still tighten the hit. Pitched notes sustain until key-up.
-    const release = track.voice === 'pad' ? decay * 0.68 : Math.min(0.55, decay * 0.35)
+    const release = track.voice === 'pad' ? decay * 0.68
+      : track.voice === 'cello' ? decay * 0.21
+      : track.voice === 'strings' ? decay * 0.42
+      : track.voice === 'grand' || track.voice === 'felt' ? decay * (note > 88 ? 0.52 : 0.17)
+      : Math.min(0.55, decay * 0.35)
     const gate = Math.max(1, Math.round(duration * rate))
-    const length = id < 7
+    const length = track.voice === 'rumble' ? attack + decay : id < 7
       ? Math.min(attack + decay, duration + Math.min(0.18, decay * 0.45))
       : gate / rate + release
     const frames = Math.max(2, Math.ceil(rate * length))
-    const key = [id, note, tune, attack, decay, tone, frames, seed].join(',')
+    // Velocity stays continuous on the gain node. Cache sixteen shades of
+    // hammer hardness, bow pressure or transient colour per acoustic patch.
+    const layer = id >= 16 ? Math.round(Math.min(1, Math.max(0, velocity)) * 15) : 11
+    const key = [id, note, tune, attack, decay, tone, frames, seed, layer].join(',')
     let buffer = this.cache.get(key)
     if (buffer) {
       this.cache.delete(key)
@@ -103,7 +112,7 @@ export class Sources {
       const hz = 440 * 2 ** ((note + tune - 69) / 12)
       buffer = this.ctx.createBuffer(1, frames, rate)
       writeChannel(this.wasm, buffer, 0, (ptr, n) => {
-        this.wasm.db_voice(ptr, n, id, hz, rate, attack, decay, tone, gate / rate, seed)
+        this.wasm.db_instrument(ptr, n, id, hz, rate, attack, decay, tone, gate / rate, seed, layer / 15)
       })
       this.frames += frames
     }

@@ -1,10 +1,11 @@
 // Standard MIDI Files are a performance interchange format. The editable
 // project (including samples, probabilities and sends) stays in JSON.
 import { clip, createProject, defaults, step, validate } from './model.mjs'
+import { songClock } from './sequence.mjs'
 
 const PPQ = 960
-const drumKeys = { kick: 36, snare: 38, clap: 39, hat: 42, open: 46, rim: 37, perc: 45 }
-const programs = { keys: 4, bell: 10, pluck: 25, bass: 38, sub: 39, acid: 81, lead: 80, pad: 89, noise: 122 }
+const drumKeys = { kick: 36, snare: 38, clap: 39, hat: 42, open: 46, rim: 37, perc: 45, rumble: 35 }
+const programs = { grand: 0, felt: 1, cello: 42, strings: 48, stack: 90, vowel: 53, keys: 4, bell: 10, pluck: 25, bass: 38, sub: 39, acid: 81, lead: 80, pad: 89, noise: 122 }
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
 const byte = n => clamp(Math.round(n), 0, 127)
 const encoder = new TextEncoder()
@@ -17,16 +18,28 @@ function readEnvelope(song, tick, bytes) {
   const text = decoder.decode(bytes)
   if (!text.startsWith(signature)) return
   try {
-    const {bars, automation} = JSON.parse(text.slice(signature.length))
-    if (!Number.isInteger(bars) || bars < 1 || bars > 32 || !automation ||
-        Object.getPrototypeOf(automation) !== Object.prototype) return
-    const data = {}
-    for (const [key, values] of Object.entries(automation)) {
-      if (!['gain','filter','crossfade'].includes(key) || !Array.isArray(values) || values.length !== 2) return
-      if (values.some(v => !Number.isFinite(v) || (key === 'gain' ? v < 0 || v > 1.5 : v < -1 || v > 1))) return
-      data[key] = values
+    const {bars, automation, tempo, bpm, humanize, cycles} = JSON.parse(text.slice(signature.length))
+    if (!Number.isInteger(bars) || bars < 1 || bars > 32) return
+    const record = {bars}
+    if (automation && Object.getPrototypeOf(automation) === Object.prototype) {
+      const data = {}
+      for (const [key, values] of Object.entries(automation)) {
+        if (!['gain','filter','crossfade'].includes(key) || !Array.isArray(values) || values.length !== 2) return
+        if (values.some(v => !Number.isFinite(v) || (key === 'gain' ? v < 0 || v > 1.5 : v < -1 || v > 1))) return
+        data[key] = values
+      }
+      record.automation = data
     }
-    song.envelopes.set(tick,{bars,automation:data})
+    if (Array.isArray(tempo) && tempo.length === 2 &&
+        tempo.every(n => Number.isInteger(n) && n >= 40 && n <= 220))
+      record.tempo = tempo
+    if (tick === 0 && Number.isInteger(bpm) && bpm >= 60 && bpm <= 200) record.bpm = bpm
+    if (tick === 0 && Number.isFinite(humanize) && humanize > 0 && humanize <= 1)
+      record.humanize = humanize
+    if (Array.isArray(cycles) && cycles.length <= 8 &&
+        cycles.every(n => Number.isInteger(n) && n >= 1 && n <= 64))
+      record.cycles = cycles
+    if (record.automation || record.tempo || record.bpm || record.humanize || record.cycles) song.envelopes.set(tick,record)
   } catch {
     // Broken optional metadata does not invalidate an otherwise usable file.
   }
@@ -44,6 +57,12 @@ function drumVoice(note) {
 
 function instrument(program, pitch) {
   if (program == null) return pitch < 47 ? 'bass' : 'keys'
+  if (program === 0 || program === 2) return 'grand'
+  if (program === 1) return 'felt'
+  if (program === 42) return 'cello'
+  if (program >= 40 && program <= 51) return 'strings'
+  if (program === 52 || program === 53 || program === 54) return 'vowel'
+  if (program === 90) return 'stack'
   if (program >= 8 && program <= 15) return 'bell'
   if (program >= 24 && program <= 31 || program >= 104 && program <= 111) return 'pluck'
   if (program >= 32 && program <= 39) return program === 39 ? 'sub' : 'bass'
@@ -80,13 +99,60 @@ function encodeTrack(name, length, write) {
   return data
 }
 
+// Standard MIDI tempo events describe a staircase, in microseconds per
+// quarter. Use the exact integrated duration of each 1/32 beat, feeding
+// rounding error forward so even a long ramp stays locked to the bar line.
+// Constant sections use a single steady tempo. Native ramp endpoints travel
+// separately as optional metadata, alongside the mix automation.
+function tempoMap(clock) {
+  const points = new Map()
+  let previous
+  function put(tick, us) {
+    if (us !== previous) points.set(tick, us)
+    previous = us
+  }
+  let carry = 0
+  for (const {a, b, start, span} of clock.parts) {
+    if (a === b) {
+      put(start * PPQ / 4, Math.round(60_000_000 / a))
+      continue
+    }
+    let before = clock.time(start)
+    for (let n = 0; n < span * 8; n++) {
+      const after = clock.time(start + (n + 1) / 8)
+      const exact = 32_000_000 * (after - before) + carry
+      const us = Math.round(exact)
+      carry = exact - us
+      put(start * PPQ / 4 + n * (PPQ / 32), us)
+      before = after
+    }
+  }
+  // The last held note can ring beyond the conductor's final bar. Extend
+  // the final instantaneous tempo there, just as the Blood clock does.
+  if (clock.variable) put(clock.ticks * PPQ / 4, Math.round(60_000_000 / clock.tempo(clock.ticks)))
+  return points
+}
+
 export function exportMidi(project, events, seconds) {
   validate(project)
-  const ticks = time => Math.max(0, Math.round(time * project.bpm * PPQ / 60))
+  const clock = songClock(project)
+  const ticks = time => Math.max(0, Math.round(clock.grid(time) * PPQ / 4))
   const length = ticks(seconds)
+  const solo = project.tracks.some(track => track.solo)
+  const played = new Set(events.map(e => e.track))
+  const lanes = project.tracks.flatMap((track, i) =>
+    played.has(i) && !track.mute && (!solo || track.solo) ? [i] : [])
   const chunks = [encodeTrack(project.name, length, at => {
-    const tempo = Math.round(60_000_000 / project.bpm)
-    at(0, ...meta(0x51, [tempo >> 16, tempo >> 8 & 255, tempo & 255]))
+    const changes = tempoMap(clock).entries()
+    let change = changes.next()
+    function through(until) {
+      while (!change.done && change.value[0] <= until) {
+        const [atTick, us] = change.value
+        at(atTick, ...meta(0x51, [us >> 16, us >> 8 & 255, us & 255]))
+        change = changes.next()
+      }
+    }
+    through(0)
     at(0, ...meta(0x58, [4, 2, 24, 8]))
     if (['major', 'minor'].includes(project.scale)) {
       const minor = Number(project.scale === 'minor')
@@ -94,16 +160,23 @@ export function exportMidi(project, events, seconds) {
       at(0, ...meta(0x59, [fifths & 255, minor]))
     }
     let tick = 0
-    for (const { scene, bars, automation } of project.arrangement) {
+    for (const { scene, bars, automation, tempo } of project.arrangement) {
       if (tick >= length) break
+      through(tick)
       at(tick, ...meta(6, encoder.encode(project.scenes[scene].name)))
-      if (automation) at(tick, ...meta(0x7f, encoder.encode(signature + JSON.stringify({bars, automation}))))
+      const humanize = tick === 0 ? project.humanize : undefined
+      const lengths = lanes.map(i => project.scenes[scene].clips[i].length)
+      const cycles = bars > 4 && lengths.some(n => 64 % n) ? lengths : undefined
+      if (automation || tempo || humanize || cycles || clock.variable && tick === 0) {
+        const bpm = clock.variable && tick === 0 ? project.bpm : undefined
+        at(tick, ...meta(0x7f, encoder.encode(signature + JSON.stringify({bars, automation, tempo, bpm, humanize, cycles}))))
+      }
       tick += bars * PPQ * 4
     }
+    through(length)
   })]
-  const solo = project.tracks.some(track => track.solo)
-  for (const [index, track] of project.tracks.entries()) {
-    if (track.mute || (solo && !track.solo)) continue
+  for (const index of lanes) {
+    const track = project.tracks[index]
     const sequence = events.filter(e => e.track === index).sort((a, b) => a.time - b.time)
     if (!sequence.length) continue
     const drum = drumKeys[track.voice]
@@ -201,8 +274,7 @@ function readMeta(song, track, tick, type, bytes) {
     if (bytes.length !== 3) throw new Error('Invalid MIDI tempo')
     const us = new Reader(bytes).number(3)
     if (!us) throw new Error('Invalid MIDI tempo')
-    if ((song.tempo || tick > 0) && us !== (song.tempo ?? 500_000))
-      song.warnings.add('Tempo changes were flattened to the opening tempo.')
+    song.tempos.set(tick, us)
     if (tick === 0) song.tempo = us
   } else if (type === 0x58 && (bytes[0] !== 4 || bytes[1] !== 2)) {
     song.warnings.add('Meter was mapped to 4/4 without stretching the beats.')
@@ -322,7 +394,7 @@ function readSong(bytes) {
   if (format > 1 || !count || count > 256 || format === 0 && count !== 1)
     throw new Error('Expected MIDI format 0 or 1 with up to 256 tracks')
   if (!ppq || ppq >= 0x8000) throw new Error('MIDI import needs pulses per quarter note (PPQ) timing')
-  const song = { warnings: new Set(), lanes: [], markers: new Map(), envelopes: new Map(), ppq, messages: 0, end: 0 }
+  const song = { warnings: new Set(), lanes: [], markers: new Map(), envelopes: new Map(), tempos: new Map(), ppq, messages: 0, end: 0 }
   let tracks = 0
   while (tracks < count) {
     const type = reader.number(4)
@@ -462,7 +534,10 @@ function pageClips(lanes, start, count) {
 // A performed loop can vary slightly on each pass due to chance hits.
 // Only merge adjacent unmarked repeats as a last resort. Never merge a
 // changed pitch, a part entering/leaving, or more than 15% changed hits.
-function variation(a, b) {
+// For humanized exports, first ignore bounded differences between two
+// performances of the same gesture (up to 30 ms at 220 BPM plus one PPQ
+// pulse of rounding). This is a packing hint, not a second humanize pass.
+function variation(a, b, amount = 0) {
   let total = 0, changed = 0
   for (let i = 0; i < 8; i++) {
     const x = a[i].steps, y = b[i].steps
@@ -471,11 +546,56 @@ function variation(a, b) {
       const u = x[j % x.length], v = y[j % y.length]
       if (!u && !v) continue
       if (u && v && u.notes.join() !== v.notes.join()) return false
-      if (JSON.stringify(u) !== JSON.stringify(v)) changed++
+      const sameGesture = amount && u && v && u.repeat === v.repeat &&
+        Math.abs(u.shift-v.shift) <= .44 * amount + .005 &&
+        Math.abs(u.velocity-v.velocity) <= .12 * amount + 1/127 &&
+        Math.abs(u.gate-v.gate) <= .25 * amount + .01
+      if (!sameGesture && JSON.stringify(u) !== JSON.stringify(v)) changed++
       total++
     }
   }
   return total >= 16 && changed <= 0.15 * total
+}
+
+// A seven-step line has a different phase on every four-bar page. Only
+// use the length hint after checking the performed pitches across the
+// marked section. No notes come from metadata. Keep the first played
+// occurrence in each slot, allowing sparse omissions from probability.
+function cyclePages(song, lanes, bars) {
+  const pages = new Map()
+  for (const [tick, {bars:count, cycles}] of song.envelopes) {
+    const start = tick / (4 * song.ppq)
+    if (!cycles || cycles.length !== lanes.length || !Number.isInteger(start) ||
+        count <= 4 || count % 4 || start + count > bars || !song.markers.has(tick)) continue
+    if (Array.from({length:count-1}, (_,i)=>tick+(i+1)*4*song.ppq).some(t=>song.markers.has(t))) continue
+    for (const [i,length] of cycles.entries()) {
+      if (64 % length === 0) continue
+      const played = lanes[i].slice(start*16, (start+count)*16)
+      const pattern = clip(length)
+      let total = 0, missing = 0, valid = true
+      for (const [j,hit] of played.entries()) {
+        if (!hit) continue
+        const source = pattern.steps[j % length] ??= hit
+        if (hit.notes.join() !== source.notes.join() || hit.repeat !== source.repeat ||
+            Math.abs(hit.velocity-source.velocity) > .22 || Math.abs(hit.gate-source.gate) > .5) {
+          valid = false
+          break
+        }
+      }
+      if (!valid) continue
+      for (const [j,hit] of played.entries()) {
+        if (!pattern.steps[j % length]) continue
+        total++
+        if (!hit) missing++
+      }
+      if (!total || missing > .15 * total) continue
+      for (let page = start; page < start + count; page += 4) {
+        if (!pages.has(page)) pages.set(page, new Map())
+        pages.get(page).set(i, pattern)
+      }
+    }
+  }
+  return pages
 }
 
 function arrange(song, lanes, bars, size, useMarkers, fold = false) {
@@ -483,17 +603,22 @@ function arrange(song, lanes, bars, size, useMarkers, fold = false) {
   const ids = new Map()
   const arrangement = []
   const marker = bar => song.markers.get(bar * 4 * song.ppq)
+  const cycles = fold ? cyclePages(song, lanes, bars) : null
   let start = 0
   let folded = false
   while (start < bars) {
     let count = 1
     while (count < size && start + count < bars && !(useMarkers && marker(start + count))) count++
     const clips = pageClips(lanes, start, count)
+    if (cycles?.has(start)) {
+      for (const [lane, pattern] of cycles.get(start)) clips[lane] = pattern
+      folded = true
+    }
     const key = JSON.stringify(clips)
     const prev = arrangement.at(-1)
     let scene = ids.get(key)
     if (scene == null && fold && !marker(start) && count === 4 && prev?.bars % 4 === 0 &&
-        variation(scenes[prev.scene].clips, clips)) {
+        variation(scenes[prev.scene].clips, clips, song.envelopes.get(0)?.humanize)) {
       scene = prev.scene
       folded = true
     }
@@ -511,17 +636,62 @@ function arrange(song, lanes, bars, size, useMarkers, fold = false) {
   return { scenes, arrangement, covered: start, folded }
 }
 
+// Restore the editable conductor only if its standard tempo events still
+// agree. A DAW may edit them while leaving old Downbeat metadata intact.
+function restoreConductor(song, project) {
+  const entries = [...song.envelopes]
+  if (!entries.some(([, m]) => m.tempo)) return false
+  const bpm = song.envelopes.get(0)?.bpm ?? project.bpm
+  // Markers identify starts of sections without per-section metadata.
+  if (song.ppq !== PPQ || !song.markers.has(0)) return false
+  const ranges = []
+  const starts = [...song.markers.keys()].filter(t => t < song.end).sort((a,b) => a-b)
+  if (starts.length > 64) return false
+  for (const [i, start] of starts.entries()) {
+    const bars = ((starts[i + 1] ?? song.end) - start) / (4 * PPQ)
+    const record = song.envelopes.get(start)
+    if (!Number.isInteger(bars) || bars < 1 || bars > 32 || record && record.bars !== bars) return false
+    ranges.push({bars, tempo:record?.tempo})
+  }
+  if (entries.some(([tick]) => !song.markers.has(tick))) return false
+  const expected = tempoMap(songClock({bpm, arrangement:ranges}))
+  if (expected.size !== song.tempos.size) return false
+  for (const [t, us] of expected) if (song.tempos.get(t) !== us) return false
+  project.bpm = bpm
+  return true
+}
+
 export function importMidi(bytes, name = 'MIDI') {
   const song = readSong(bytes)
   const project = createProject('empty')
   project.name = label(name.replace(/\.mid(i)?$/i, ''), 64) || 'MIDI'
   const tempo = 60_000_000 / (song.tempo ?? 500_000)
   project.bpm = clamp(Math.round(tempo), 60, 200)
-  if (Math.abs(project.bpm - tempo) > 0.001) song.warnings.add(`Opening tempo adjusted to ${project.bpm} BPM.`)
+  const native = restoreConductor(song, project)
+  if (!native && Math.abs(project.bpm - tempo) > 0.001) song.warnings.add(`Opening tempo adjusted to ${project.bpm} BPM.`)
   project.swing = 0 // Performance timing is already in the note offsets.
   Object.assign(project, song.key)
   const bars = clamp(Math.ceil(song.end / (song.ppq * 4)), 1, 256)
   if (song.end > song.ppq * 4 * 256) song.warnings.add('Only the first 256 bars were considered.')
+  // Preserve external bar-aligned tempo changes whenever the arrangement
+  // has room. Unaligned changes cannot be represented by section endpoints.
+  const barTempo = new Map()
+  if (!native) {
+    for (const [tick, us] of song.tempos) {
+      if (!tick) continue
+      const bar = tick / (4 * song.ppq)
+      const rate = 60_000_000 / us
+      const rounded = clamp(Math.round(rate), 40, 220)
+      if (!Number.isInteger(bar)) {
+        song.warnings.add('Tempo changes inside a bar were skipped.')
+        continue
+      }
+      if (tick >= song.end) continue
+      if (Math.abs(rounded - rate) > 0.001) song.warnings.add('Some tempo changes were rounded or limited to 40–220 BPM.')
+      barTempo.set(bar, rounded)
+      if (!song.markers.has(tick)) song.markers.set(tick, 'Bar ' + (bar + 1))
+    }
+  }
   const lanes = selectLanes(song).map((lane, i) => writeLane(song, lane, project.tracks[i], bars))
   let result = arrange(song, lanes, bars, 4, true)
   // A different phrase size can encode repeated material without any loss.
@@ -540,14 +710,23 @@ export function importMidi(bytes, name = 'MIDI') {
   Object.assign(project.scenes, result.scenes)
   let start = 0
   let restored = 0
+  let external
+  let restoredTempo = 0
   for (const part of result.arrangement) {
     const envelope = song.envelopes.get(start * 4 * song.ppq)
     if (envelope && envelope.bars === part.bars) {
-      part.automation = envelope.automation
+      if (envelope.automation) part.automation = envelope.automation
+      if (native && envelope.tempo) part.tempo = envelope.tempo
       restored++
     }
+    if (barTempo.has(start)) {
+      external = barTempo.get(start)
+      restoredTempo++
+    }
+    if (external && external !== project.bpm) part.tempo = [external, external]
     start += part.bars
   }
+  if (restoredTempo !== barTempo.size) song.warnings.add('Some tempo changes could not be matched to the new sections.')
   if (restored < song.envelopes.size) song.warnings.add('Some automation could not be matched to the new sections.')
   project.arrangement = result.arrangement
   return { project: validate(project), warnings: [...song.warnings] }

@@ -1,0 +1,88 @@
+namespace downbeat
+
+// Adapted from Bloodshot's audio_analysis_levels.blood, commit db32b92e0ad6.
+// Copyright (c) 2026 Anomaly, MIT. See ../BLOODSHOT-LICENSE.txt.
+// Compute the fast and slow power envelopes with different attack/release
+// times. The browser supplies planar L and R scratch buffers, never a live
+// AudioBuffer. Each output bin contains a peak and a transient score.
+@budget(max_heap_allocs: 0)
+priv fn envelope_pole(ms: f64, sr: f64) -> f64 {
+    if !(ms > 0.0) || !std.f64.is_finite(ms) { return 0.0 }
+    std.f64.exp2(-1442.6950408889634 / (ms * sr))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn follow_power(power: f64, last: f64, attack: f64, release: f64) -> f64 {
+    let coeff = if power > last { attack } else { release }
+    power + coeff * (last - power)
+}
+
+@export("db_contour")
+pub fn contour(pcm: [f32], mut bins: [f32], rate: f64) {
+    for x in mut bins { x = 0.0 }
+    let frames = pcm.len() / 2
+    let count = bins.len() / 2
+    if frames == 0 || count == 0 || !(rate >= 8000.0 && rate <= 384000.0) { return }
+    let snap = envelope_pole(1.5, rate)
+    let settle = envelope_pole(18.0, rate)
+    let slow = envelope_pole(35.0, rate)
+    let relax = envelope_pole(80.0, rate)
+    let front: f64 = 0.0
+    let bed: f64 = 0.0
+    for i in 0u64..count {
+        let start = frames * i / count
+        let end = frames * (i + 1) / count
+        let top: f64 = 0.0
+        let novelty: f64 = 0.0
+        for j in start..end {
+            let a = pcm[j].to_f64()
+            let b = pcm[frames + j].to_f64()
+            if !std.f64.is_finite(a) || !std.f64.is_finite(b) { continue }
+            let power = 0.5 * (a * a + b * b)
+            front = follow_power(power, front, snap, settle)
+            bed = follow_power(power, bed, slow, relax)
+            top = std.f64.max(top, std.f64.max(a.abs(), b.abs()))
+            novelty = std.f64.max(novelty, front - 1.25 * bed)
+        }
+        bins[2 * i] = top.to_f32()
+        bins[2 * i + 1] = std.f64.sqrt(novelty).to_f32()
+    }
+}
+
+// Invert around a pivot or translate by semitones, then project onto the
+// nearest allowed pitch class. Resolve ties in the direction of movement.
+@export("db_interval")
+pub fn editor_interval(midi: i32, delta: i32, pivot: i32, allowed: i32) -> i32 {
+    let pitch = std.num.clamp(midi,0,127)
+    let reflected = if pivot >= 0 { 2 * std.num.min(pivot,127) - pitch } else { pitch }
+    let target = std.num.clamp(reflected + std.num.clamp(delta,-127,127),0,127)
+    if (allowed & 4095) == 0 { return target }
+    let dir = if target < pitch { -1i32 } else { 1i32 }
+    for d in 0i32..12 {
+        let a = target + d * dir
+        let b = target - d * dir
+        if a >= 0 && a <= 127 && (allowed & pc_flag(a)) != 0 { return a }
+        if b >= 0 && b <= 127 && (allowed & pc_flag(b)) != 0 { return b }
+    }
+    target
+}
+
+test "editor inversion and projection preserve bounds and scale" {
+    assert editor_interval(67,0,60,0) == 53
+    assert editor_interval(60,1,-1,2741) == 62
+    assert editor_interval(64,-1,-1,2741) == 62
+    assert editor_interval(126,12,-1,1) == 120
+    assert editor_interval(0,-12,-1,2048) == 11
+}
+
+test "Bloodshot follower sees a transient on either side and ignores empty input" {
+    let pcm = Vec.filled<f32>(1600,0.0)
+    let out = Vec.filled<f32>(16,0.0)
+    pcm[1200] = -0.875
+    contour(pcm.slice(0,1600), mut out.slice_mut(0,16),8000.0)
+    assert out[8] == 0.875
+    assert out[9] > 0.1
+    assert out[0] == 0.0
+    contour(pcm.slice(0,0), mut out.slice_mut(0,16),8000.0)
+    for x in out { assert x == 0.0 }
+}

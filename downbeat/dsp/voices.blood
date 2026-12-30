@@ -2,7 +2,8 @@ namespace downbeat
 
 // One mono note or percussion hit per call. All phase variables are in cycles.
 // No imports, shared state, per-sample heap work, or wall-clock dependencies.
-// Drum IDs 0–6, tonal voices 7–14 and filtered noise 15 match model.voices.
+// IDs 0–15 are the original palette. 16–19 are acoustic instruments,
+// 20–21 club voices, 22 a formant voice. IDs mirror model.voices.
 
 priv fn wrap_cycle(x: f64) -> f64 {
     x - std.f64.floor(x)
@@ -209,7 +210,11 @@ priv fn pitched(mut out: [f32], n: Note) {
                 sample = clip_wave(lp * 1.6) * 0.96
             },
             9 => {
-                sample = 0.84 * wave(phase) + 0.17 * bright * wave(phase * 2.0)
+                // A clean phase-locked fundamental at zero tone. Add upper
+                // harmonics on the attack for translation to small speakers.
+                let weight = (0.37 + 0.63 * body) * bright
+                sample = (0.84 - 0.07 * weight) * wave(phase)
+                    + weight * (0.21 * wave(phase * 2.0) + 0.13 * wave(phase * 3.0))
             },
             10 => {
                 let pick = strike * white(mut state) * 0.13
@@ -261,7 +266,13 @@ priv fn pitched(mut out: [f32], n: Note) {
 // out.len() includes the release. gate is the key-up time in seconds.
 @export("db_voice")
 pub fn voice(mut out: [f32], id: u32, hz: f64, rate: f64, attack: f64, decay: f64, tone: f64, gate: f64, seed: u32) {
-    if out.len() < 2 || id > 15 || rate < 8000.0 || hz <= 0.0 || decay <= 0.0 {
+    instrument(mut out, id, hz, rate, attack, decay, tone, gate, seed, 0.75)
+}
+
+// Velocity here controls timbre. The mixer applies the actual note gain.
+@export("db_instrument")
+pub fn instrument(mut out: [f32], id: u32, hz: f64, rate: f64, attack: f64, decay: f64, tone: f64, gate: f64, seed: u32, velocity: f64) {
+    if out.len() < 2 || id > 22 || rate < 8000.0 || hz <= 0.0 || decay <= 0.0 {
         for s in mut out { s = 0.0 }
         return
     }
@@ -269,7 +280,15 @@ pub fn voice(mut out: [f32], id: u32, hz: f64, rate: f64, attack: f64, decay: f6
         voice: id, rate, hz: std.f64.min(hz, rate * 0.42),
         attack, decay, tone, gate, seed: seed | 1,
     }
-    if id < 7 { drums(mut out, n) } else { pitched(mut out, n) }
+    let force = std.f64.clamp(velocity, 0.0, 1.0)
+    match id {
+        16 | 17 => hammer_piano(mut out, n, force),
+        18 | 19 => bowed(mut out, n, force),
+        20 => rumble_kick(mut out, n, force),
+        21 => unison_stack(mut out, n, force),
+        22 => formants(mut out, n.hz, rate, attack, decay, tone, gate, n.seed, force),
+        _ => if id < 7 { drums(mut out, n) } else { pitched(mut out, n) },
+    }
 }
 
 // Deterministic stereo room impulse (call once per channel with different

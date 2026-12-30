@@ -71,7 +71,7 @@ function effects(ctx, mixer) {
   input.channelCountMode = 'explicit'
   mixer.echo.connect(input)
   const taps = [-0.75, 0.75].map(pan => {
-    const delay = ctx.createDelay(1)
+    const delay = ctx.createDelay(1.25)
     const tint = eq(ctx, 'lowpass', 5400)
     const panner = ctx.createStereoPanner()
     panner.pan.value = pan
@@ -90,6 +90,9 @@ function effects(ctx, mixer) {
         set(t.delay.delayTime, 45 / bpm)
         set(t.repeat.gain, master.delay)
       }
+    },
+    timing(schedule, seconds) {
+      for (const t of taps) schedule(t.delay.delayTime, seconds)
     },
     dispose() {
       mixer.echo.disconnect()
@@ -132,7 +135,7 @@ class Channel {
   update(set, track, master, audible) {
     this.audible = audible && track.gain > 0
     this.bus = track.bus
-    this.kick = track.voice === 'kick'
+    this.kick = track.voice === 'kick' || track.voice === 'rumble'
     this.depth = master.pump
     if (this.base !== track.cutoff) {
       const hz = this.cutoff(track.cutoff)
@@ -232,15 +235,20 @@ export class Rack {
   // Blood supplies the automation values at grid boundaries. Interpolate on
   // the audio clock between them. Keep the performance crossfader separate
   // from each channel fader so it cannot reopen a muted track.
-  automate(settings, time) {
+  automate(settings, time, sync) {
     const now = this.ctx.currentTime
     const when = Math.max(now, time)
     const first = !this.moves.length
-    this.levels((param, value) => {
+    const schedule = (param, value) => {
       if (first) param.setValueAtTime(value, when)
       else param.linearRampToValueAtTime(value, when)
-    }, settings)
-    this.moves.push({time:when, crossfade:settings.crossfade})
+    }
+    this.levels(schedule, settings)
+    if (sync || this.synced) {
+      this.fx.timing(schedule, sync?.delay ?? 45 / this.bpm)
+      this.synced = true
+    }
+    this.moves.push({time:when, crossfade:settings.crossfade, bpm:sync?.bpm ?? this.bpm})
     while (this.moves.length > 1 && this.moves[1].time <= now) this.moves.shift()
   }
 
@@ -248,15 +256,18 @@ export class Rack {
     if (!this.moves.length) return
     const now = this.ctx.currentTime
     this.moves.length = 0
-    this.levels((param, value) => {
+    const restore = (param, value) => {
       param.cancelScheduledValues(now)
       param.setTargetAtTime(value, now, 0.006)
-    }, this.settings)
+    }
+    this.levels(restore, this.settings)
+    if (this.synced) this.fx.timing(restore, 45 / this.bpm)
+    this.synced = false
   }
 
   // Future AudioParam values cannot be queried from script. Find the
   // scheduled bus level when deciding if a kick should trigger ducking.
-  busLevel(bus, time) {
+  moveIndex(time) {
     let lo = 0
     let hi = this.moves.length
     while (lo < hi) {
@@ -264,6 +275,11 @@ export class Rack {
       if (this.moves[mid].time <= time) lo = mid + 1
       else hi = mid
     }
+    return lo
+  }
+
+  busLevel(bus, time) {
+    const lo = this.moveIndex(time)
     const before = this.moves[lo - 1]
     if (!before) return busGain(bus, this.settings.crossfade)
     const after = this.moves[lo]
@@ -277,7 +293,8 @@ export class Rack {
     const lane = this.channels[index]
     lane.lock(time, cutoff)
     if (lane.trigger && this.busLevel(lane.bus, time) > 0) {
-      for (const channel of this.channels) channel.duck(time, this.bpm)
+      const bpm = this.moves[this.moveIndex(time) - 1]?.bpm ?? this.bpm
+      for (const channel of this.channels) channel.duck(time, bpm)
     }
     return lane.input
   }

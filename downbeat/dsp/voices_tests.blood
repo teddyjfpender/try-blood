@@ -3,7 +3,7 @@ namespace downbeat
 test "instrument envelopes, finite output and deterministic retrigger" {
     let a = Vec.filled<f32>(4096, 0.0)
     let b = Vec.filled<f32>(4096, 0.0)
-    for id in 0u32..16 {
+    for id in 0u32..23 {
         voice(mut a.slice_mut(0, 4096), id, 110.0, 44100.0, 0.0, 0.12, 0.8, 0.06, 17)
         voice(mut b.slice_mut(0, 4096), id, 110.0, 44100.0, 0.0, 0.12, 0.8, 0.06, 17)
         assert a[0] == 0.0

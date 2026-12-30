@@ -1,6 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util'
 import { busGain } from '../public/audio/rack.mjs'
-import { automationAt, duration, pitchNames, render, scaleNote, totalBars } from '../public/sequence.mjs'
+import { automationAt, tickAt, pitchNames, render, scaleNote, totalBars } from '../public/sequence.mjs'
 
 export function scaleMidi(project) {
   const degrees = { pentatonic: 5, chromatic: 12 }[project.scale] ?? 7
@@ -19,7 +19,7 @@ function blocked(track, master, solo) {
 // Song automation is sampled on the sixteenth grid. Microtiming can place a
 // note just before a section boundary, under the preceding section's controls.
 export function triggerTick(project, time, ticks) {
-  return Math.min(ticks - 1, Math.floor(time / duration(project) + 1e-10))
+  return Math.min(ticks - 1, Math.floor(tickAt(project, time) + 1e-10))
 }
 
 // Count actual trigger times, including swing, microtiming and seeded chance.
@@ -28,7 +28,7 @@ export function analyze(project) {
   const { events, seconds } = render(project)
   const solo = project.tracks.some(t => t.solo)
   const scale = new Set(scaleMidi(project).map(n => n % 12))
-  const pitched = new Set(['bass', 'acid', 'sub', 'pluck', 'keys', 'pad', 'lead', 'bell'])
+  const pitched = new Set(['bass', 'acid', 'sub', 'pluck', 'keys', 'pad', 'lead', 'bell', 'grand', 'felt', 'cello', 'strings', 'vowel', 'stack'])
   const tracks = project.tracks.map((track, i) => ({
     track: i, triggers: 0, routed: 0, suppressed: {}, outsideScale: new Set()
   }))

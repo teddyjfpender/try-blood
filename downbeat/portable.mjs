@@ -99,7 +99,7 @@ function modules(mark) {
 
 function licenses() {
   const fonts = readdirSync(file('public/fonts/')).filter(name => name.endsWith('-OFL.txt')).sort()
-  const paths = ['BLOOD-LICENSE.txt', ...fonts.map(name => 'public/fonts/' + name)]
+  const paths = ['BLOOD-LICENSE.txt', 'BLOODSHOT-LICENSE.txt', ...fonts.map(name => 'public/fonts/' + name)]
   return paths.map(path => `<script type="text/plain" data-license="${posix.basename(path)}">
 ${source(path)}
 </script>`).join('\n')

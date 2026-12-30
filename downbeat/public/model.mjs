@@ -1,16 +1,21 @@
 import {loadBlood, scales, scaleNote, euclidean} from './sequence.mjs'
 
+import {repertoire, populate} from './repertoire.mjs'
+
 await loadBlood()
 
-export const presets = ['empty','pulse','fracture','haze','echo']
-export const voices = ['kick','snare','clap','hat','open','perc','rim','bass','acid','sub','pluck','keys','pad','lead','bell','noise','sample']
+export const presets = ['empty','pulse','fracture','haze','echo',...Object.keys(repertoire)]
+export const voices = ['kick','snare','clap','hat','open','perc','rim','bass','acid','sub','pluck','keys','pad','lead','bell','noise','grand','felt','cello','strings','rumble','stack','vowel','sample']
 export const defaults = {
   kick: [36,.45], snare: [38,.25], clap: [39,.27], hat: [42,.09],
   open: [46,.36], perc: [45,.23], rim: [37,.15], bass: [36,.42],
   acid: [36,.38], sub: [36,.41], pluck: [60,.60], keys: [60,1.2],
-  pad: [60,1.7], lead: [60,.44], bell: [72,.78], noise: [60,.65], sample: [60,.60],
+  pad: [60,1.7], lead: [60,.44], bell: [72,.78], noise: [60,.65],
+  grand:[60,2.45], felt:[60,1.95], cello:[48,1.35], strings:[60,1.8],
+  rumble:[35,.56], stack:[60,.65], vowel:[60,.44], sample: [60,.60],
 }
 export const palette = {
+  ...repertoire,
   empty: ['Untitled', 120, 0, 'minor', 0],
   pulse: ['Neon Hours', 126, 5, 'minor', .14],
   fracture: ['Cold Signal', 138, 2, 'dorian', .21],
@@ -63,7 +68,9 @@ export function createProject(preset = 'pulse') {
     })),
     arrangement:[4,8,4,8,4,4,8,4].map((bars,scene) => ({scene,bars})),
   }
-  if (preset === 'empty') {
+  if (Object.hasOwn(repertoire, preset)) {
+    populate(project, preset, {clip,step,track})
+  } else if (preset === 'empty') {
     project.arrangement = [{scene:0, bars:4}]
     project.scenes.forEach((s,i) => s.name = 'Scene ' + (i + 1))
   } else {
@@ -183,7 +190,7 @@ const sample = object({
         !/^data:audio\/[a-zA-Z0-9.+-]+;base64,[a-zA-Z0-9+/]+=\=?$|^data:audio\/[a-zA-Z0-9.+-]+;base64,[a-zA-Z0-9+/]+$/.test(data))
       throw new Error('Invalid sample or larger than 6 MiB encoded at '+path)
   },
-})
+},{cuts:array(15,15,unit)})
 const validateTrack = object({
   name:text(24),voice:oneOf(voices),note:midi,gain:num(0,1.5),pan:signed,
   mute:oneOf([true,false]),solo:oneOf([true,false]),bus:oneOf(['A','B','THRU']),
@@ -191,6 +198,11 @@ const validateTrack = object({
   tone:unit,drive:unit,delay:unit,reverb:unit,tune:num(-24,24),
 },{sample:(s,path) => {
   sample(s,path)
+  if (s.cuts) {
+    const bounds = [0,...s.cuts,1]
+    if (bounds.slice(1).some((end,i) => end - bounds[i] < .0001))
+      throw new Error('Keep sample cuts in ascending order with space between them.')
+  }
   if (s.start>=s.end) throw new Error('Sample end must follow start')
 }})
 const clipFields = object({length:int(1,64),steps:array(1,64,validateStep)})
@@ -204,11 +216,12 @@ const validateProject = object({
     if (c.length!==c.steps.length) throw new Error('Step count mismatch in '+path)
   })})),
   arrangement:array(1,64,object({scene:int(0,7),bars:int(1,32)},{
+    tempo:array(2,2,int(40,220)),
     automation:object({}, {
       gain:array(2,2,num(0,1.5)), filter:array(2,2,signed), crossfade:array(2,2,signed),
     })
   })),
-})
+},{humanize:unit})
 
 export function validate(project) {
   validateProject(project,'project')

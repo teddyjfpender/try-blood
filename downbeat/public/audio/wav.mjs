@@ -1,9 +1,10 @@
 // Live capture and offline bounce use identical little-endian PCM.
-export function encodePcm(channels, start, end, bits, out, pos) {
+export function encodePcm(channels, start, end, bits, out, pos, gain = 1) {
   const scale = 2 ** (bits - 1)
+  const multiplier = gain * scale
   for (let i = start; i < end; i++) {
     for (let c = 0; c < channels.length; c++) {
-      const n = Math.min(scale - 1, Math.max(-scale, Math.round(channels[c][i] * scale)))
+      const n = Math.min(scale - 1, Math.max(-scale, Math.round(channels[c][i] * multiplier)))
       out[pos++] = n
       out[pos++] = n >> 8
       if (bits === 24) out[pos++] = n >> 16
@@ -38,7 +39,7 @@ export function wavParts(chunks, length, numberOfChannels, sampleRate, bits) {
 }
 
 // Interleave in chunks to avoid allocating a second song-sized ArrayBuffer.
-export function wav(buffer, bits = 16) {
+export function wav(buffer, bits = 16, gain = 1) {
   if (bits !== 16 && bits !== 24) throw new Error('Choose 16-bit or 24-bit PCM.')
   const {sampleRate, length, numberOfChannels} = buffer
   const channels = Array.from({length: numberOfChannels}, (_, i) => buffer.getChannelData(i))
@@ -48,7 +49,7 @@ export function wav(buffer, bits = 16) {
   for (let start = 0; start < length; start += block) {
     const end = Math.min(length, start + block)
     const out = new Uint8Array((end - start) * frameBytes)
-    encodePcm(channels, start, end, bits, out, 0)
+    encodePcm(channels, start, end, bits, out, 0, gain)
     chunks.push(new Blob([out]))
   }
   return wavParts(chunks, length, numberOfChannels, sampleRate, bits)

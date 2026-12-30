@@ -6,7 +6,7 @@ import { ProjectError } from './store.mjs'
 
 export const index = integer(0, 7)
 export const projectFields = {
-  name: string(64), bpm: integer(60, 200), swing: number(0, 0.75),
+  name: string(64), bpm: integer(60, 200), swing: number(0, 0.75), humanize: number(0, 1, 'Seeded variation in velocity and timing'),
   root: integer(0, 11, 'C=0'), scale: choice(scales),
   seed: integer(1, 2147483646, 'Probability seed')
 }
@@ -26,6 +26,7 @@ const event = {
 const endpoints = items => ({ ...array(items, 2, 'Song only. Values at first and last sixteenth.'), minItems: 2 })
 const section = object({
   scene: index, bars: integer(1, 32),
+  tempo: endpoints(integer(40,220,'Section BPM, linear in beat position')),
   automation: object({
     gain: endpoints(gain), filter: endpoints(number(-1, 1)), crossfade: endpoints(number(-1, 1))
   })
@@ -72,7 +73,8 @@ export const editFields = {
     mute: bool(), solo: bool(), bus: choice(['A', 'B', 'THRU']), low: eq, mid: eq, high: eq,
     cutoff: unit, resonance: unit, attack: unit, decay: number(0.02, 3), tone: unit,
     drive: unit, delay: unit, reverb: unit, tune: number(-24, 24, 'Semitones'),
-    sample: object({ start: unit, end: unit, reverse: bool(), root: midi }, [], 1)
+    sample: object({ start: unit, end: unit, reverse: bool(), root: midi,
+      cuts: { ...array(unit,15,'Interior slice positions relative to the trimmed sample'), minItems:15 } }, [], 1)
   }, ['track'], 2), 8, 'Patch mixer or instrument. Sample controls require audio already loaded in the browser.'),
   scenes: array(object({
     scene: index, name: string(24), copyFrom: integer(0, 7, 'Copy all eight clips, preserving target name')

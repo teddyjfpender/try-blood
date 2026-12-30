@@ -1,4 +1,4 @@
-import {loadBlood, duration, automationAt, eventsAt, position, totalBars} from './sequence.mjs'
+import {loadBlood, duration, automationAt, eventsAt, position, songClock} from './sequence.mjs'
 import {Engine} from './audio/engine.mjs'
 
 export class Transport {
@@ -39,7 +39,7 @@ export class Transport {
   update(samples=false) {
     if (!this.engine) return
     this.engine.update(this.read())
-    if (!this.read().arrangement.some(section=>section.automation)) this.engine.resetAutomation()
+    if (!this.read().arrangement.some(section => section.automation || section.tempo)) this.engine.resetAutomation()
     if (samples) {
       this.preparing = this.engine.prepare(this.read())
       this.preparing.catch(this.onError)
@@ -48,7 +48,11 @@ export class Transport {
 
   async trigger(track, notes, velocity=.84, gate=2, slice) {
     const engine = await this.enable()
-    return engine.play({track,notes,velocity,duration:duration(this.read())*gate,slice,time:this.context.currentTime+.006})
+    const p = this.read()
+    const clock = this.mode === 'song' ? songClock(p) : null
+    const tick = this.visible.tick
+    const seconds = clock ? clock.time(tick + gate) - clock.time(tick) : duration(p) * gate
+    return engine.play({track, notes, velocity, duration:seconds, slice, time:this.context.currentTime+.006})
   }
 
   async play() {
@@ -128,17 +132,30 @@ export class Transport {
     try {
       const now = this.context.currentTime
       const p = this.read()
+      const song = this.mode === 'song'
+      const clock = song ? songClock(p) : null
+      const end = clock?.ticks
+      const automated = song && p.arrangement.some(a => a.automation || a.tempo)
       const unit = duration(p)
-      // Queue on the audio clock, including the earliest negative micro-shift.
-      // After a suspended tab, skip missed ticks instead of bursting stale audio.
-      const horizon = now + Math.max(.085 + .45 * unit, this.mode==='song' ? unit + .028 : 0)
+      // Include early microtiming, even on the slow side of an abrupt
+      // tempo change. Schedule the next automation anchor before its ramp.
+      const longest = clock ? 15 / clock.slowest : unit
+      const horizon = now + Math.max(.085 + .45 * longest + .015 * (p.humanize || 0), song ? longest + .028 : 0)
       if (this.next < now - .1) {
-        const skip = Math.ceil((now-this.next)/unit)
-        this.tick += skip
-        this.next += skip*unit
+        // A suspended tab can miss entire loops. Invert the same continuous
+        // clock as export and seek directly, without a burst of stale notes.
+        if (clock) {
+          const late = clock.time(this.tick) + now - this.next
+          const at = this.loop ? late % clock.seconds : late
+          this.tick = Math.min(end, Math.ceil(clock.grid(at) - 1e-10))
+          this.next = now + (clock.time(this.tick) - at)
+        } else {
+          const skip = Math.ceil((now-this.next)/unit)
+          this.tick += skip
+          this.next += skip*unit
+        }
+        this.frames = []
       }
-      const song = this.mode==='song'
-      const end = totalBars(p)*16
       while (this.next < horizon) {
         if (song && this.tick>=end) {
           if (this.loop) this.tick %= end
@@ -151,8 +168,8 @@ export class Transport {
           }
         }
         const tick = this.tick
-        if (song && p.arrangement.some(a=>a.automation)) {
-          this.engine.automate(automationAt(p,tick),this.next)
+        if (automated) {
+          this.engine.automate(automationAt(p,tick), this.next, clock.sync(tick))
         }
         for (const [lane,item] of this.pending) {
           if (tick<item.tick) continue
@@ -169,11 +186,13 @@ export class Transport {
         for (let track=0;track<8;track++) {
           if (slots[track]<0) continue
           eventsAt(p,playTick,track,slots[track],local[track], e => {
+            if (clock && !this.loop && clock.time(tick) + e.time >= clock.seconds) return
+            if (tick === (song ? this.startTick : 0)) e.time = Math.max(0, e.time)
             e.time = Math.max(now+.002, this.next+e.time)
             this.engine.play(e)
-          })
+          }, clock, tick)
         }
-        this.next += unit
+        this.next += clock?.variable ? clock.time(tick + 1) - clock.time(tick) : unit
         this.tick++
       }
       this.advance()
@@ -198,6 +217,6 @@ export class Transport {
       !a || Math.abs(b.time-now)<Math.abs(a.time-now) ? b : a, null)
     const scene = target?.slots[track] ?? this.slots[track]
     if (scene<0) return null
-    return {scene, index:(target?.local[track]||0) % this.read().scenes[scene].clips[track].length}
+    return {scene, tick:target?.tick ?? frame.tick, index:(target?.local[track]||0) % this.read().scenes[scene].clips[track].length}
   }
 }

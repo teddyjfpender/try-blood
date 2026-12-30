@@ -1,5 +1,5 @@
 import { createProject, presets } from '../public/model.mjs'
-import { automationAt, render, sceneBars, totalBars } from '../public/sequence.mjs'
+import { automationAt, render, sceneBars, totalBars, songSeconds, tempoAt } from '../public/sequence.mjs'
 import { exportMidi } from '../public/midi.mjs'
 import { analyze, compare, scaleMidi, triggerTick } from './review.mjs'
 import { applyEdits, editFields, index, phraseFields, projectFields } from './edits.mjs'
@@ -64,7 +64,7 @@ function overview({ project, ...meta }) {
   return {
     ...meta, ...settings,
     scaleMidiOctave3: scaleMidi(project),
-    bars, seconds: bars * 240 / project.bpm, arrangement,
+    bars, seconds: songSeconds(project), arrangement,
     tracks: tracks.map(instrument),
     scenes: scenes.map(({ name, clips }, scene) => ({
       scene, name, lengths: clips.map(c => c.length),
@@ -124,12 +124,13 @@ tool('preview_timeline', 'Run the Blood sequencer for the song or one scene. Ret
     const byTrack = Array(8).fill(0)
     for (const event of events) byTrack[event.track]++
     const page = events.slice(offset, offset + limit)
-    if (scene === undefined && !automationTicks && project.arrangement.some(s => s.automation)) {
+    if (scene === undefined && !automationTicks && project.arrangement.some(s => s.automation || s.tempo)) {
       automationTicks = [...new Set(page.map(event => triggerTick(project, event.time, ticks)))]
     }
     return {
       ...metadata(record), seconds, triggers: events.length, byTrack, offset, events: page,
-      automation: automationTicks?.map(tick => ({ tick, ...automationAt(project, tick) }))
+      automation: automationTicks?.map(tick => ({ tick, ...automationAt(project, tick),
+        ...(project.arrangement.some(s => s.tempo) ? { bpm: tempoAt(project, tick) } : {}) }))
     }
   })
 

@@ -1,5 +1,5 @@
 import {step,voices} from './model.mjs'
-import {duration} from './sequence.mjs'
+import {duration, songClock} from './sequence.mjs'
 import {clamp} from './ui.mjs'
 
 // One gesture owns its own release, even if the selected track changes while
@@ -25,6 +25,10 @@ export class LiveInput {
       const target=t.recordingPosition(lane)
       if (target) {
         const {scene,index}=target
+        if (t.mode==='song') {
+          gesture.clock=songClock(p)
+          gesture.tick=target.tick
+        }
         this.edit(project=>{
           const steps=project.scenes[scene].clips[lane].steps
           const existing=steps[index]
@@ -55,7 +59,9 @@ export class LiveInput {
     const {scene,index,event}=gesture.recorded
     // A second overdub, project switch or undo may have replaced the note.
     if (this.read().scenes[scene].clips[gesture.lane].steps[index]!==event) return
-    const units=(performance.now()-gesture.start)/(gesture.unit*1000)
+    const seconds=(performance.now()-gesture.start)/1000
+    const {clock,tick}=gesture
+    const units=clock ? clock.grid(clock.time(tick)+seconds)-tick : seconds/gesture.unit
     this.edit(()=>event.gate=clamp(Math.round(units*10)/10,.25,16),{group:gesture})
   }
 

@@ -1,7 +1,8 @@
-import {automationAt, duration as tickSeconds, totalBars} from '../sequence.mjs'
+import {automationAt, songClock} from '../sequence.mjs'
 import {room, Sources} from './source.mjs'
 import {Rack} from './rack.mjs'
 import {wav} from './wav.mjs'
+import {measureMaster} from './master.mjs'
 import {Recorder} from './recorder.mjs'
 import {Spectrum} from './analysis.mjs'
 export {decodeSample} from './source.mjs'
@@ -57,7 +58,7 @@ export class Engine {
     // Cold buffer-cache misses must not strum a chord at live-input time.
     const buffers = track.voice === 'sample' ? null : notes.map(note => {
       const seed = project.seed ^ ((1 + event.track) * 18233 + note * 9283)
-      return this.sources.synth(track, note, event.duration, seed)
+      return this.sources.synth(track, note, event.duration, seed, event.velocity)
     })
     const time = Math.max(ctx.currentTime, event.time)
     const input = this.rack.hit(event.track, time, event.cutoff)
@@ -111,8 +112,8 @@ export class Engine {
     }
   }
 
-  automate(settings, time) {
-    this.rack.automate(settings, time)
+  automate(settings, time, sync) {
+    this.rack.automate(settings, time, sync)
   }
 
   resetAutomation() {
@@ -156,6 +157,7 @@ export class Engine {
 
 export async function bounce(wasm, project, events, duration, {
   stem = null, tail = 2, rate = 44100, bits = 16, song = false,
+  target = null, onMeasure = null,
 } = {}) {
   if (stem !== null && (!Number.isInteger(stem) || stem < 0 || stem > 7)) throw new Error('Invalid stem.')
   const frames = Math.ceil((duration + tail) * rate)
@@ -175,10 +177,11 @@ export async function bounce(wasm, project, events, duration, {
   const engine = new Engine(ctx, wasm, snapshot, stem)
   try {
     await engine.prepare()
-    if (song && snapshot.arrangement.some(part => part.automation)) {
-      const step = tickSeconds(snapshot)
-      const ticks = totalBars(snapshot) * 16
-      for (let i = 0; i < ticks; i++) engine.automate(automationAt(snapshot, i), i * step)
+    if (song && snapshot.arrangement.some(part => part.automation || part.tempo)) {
+      const clock = songClock(snapshot)
+      for (let i = 0; i < clock.ticks; i++) {
+        engine.automate(automationAt(snapshot, i), clock.time(i), clock.sync(i))
+      }
     }
     let yielded = performance.now()
     for (const event of queue) {
@@ -188,7 +191,12 @@ export async function bounce(wasm, project, events, duration, {
         yielded = performance.now()
       }
     }
-    return wav(await ctx.startRendering(), bits)
+    const rendered = await ctx.startRendering()
+    if (target === null && !onMeasure) return wav(rendered, bits)
+    const {gain, report} = await measureMaster(wasm, rendered, target)
+    const file = wav(rendered, bits, gain)
+    onMeasure?.(report)
+    return file
   } finally {
     engine.dispose()
   }
