@@ -8,6 +8,7 @@ import { Store, historyLimit } from '../backend/store.mjs'
 import { createProject } from '../public/model.mjs'
 import { exportMidi } from '../public/midi.mjs'
 import { render } from '../public/sequence.mjs'
+import { phrase, phraseDefaults } from '../public/phrase.mjs'
 
 test('stdio discovery, notifications, malformed requests and tool errors', { timeout: 30000 }, async t => {
   const { rpc, call, write, read } = await connect(session(t).run)
@@ -259,4 +260,55 @@ test('song automation uses Blood interpolation and reports routed triggers', { t
   assert.deepEqual(review.tracks[5].suppressed, { 'master gain': 1, crossfader: 3 })
   const comparison = await call('compare_revisions', { id, from: 1 })
   assert.deepEqual(comparison.sections, [0, 1, 2])
+})
+
+test('phrase previews match the studio and coordinated edits commit together', { timeout: 30000 }, async t => {
+  const { rpc, call } = await connect(session(t).run)
+  const definition = (await rpc('tools/list')).result.tools.find(tool => tool.name === 'write_phrase')
+  assert.ok(definition.annotations.destructiveHint)
+  assert.deepEqual(definition.inputSchema.required, ['id', 'revision', 'scene', 'track', 'style'])
+  for (const [key, field] of Object.entries(definition.inputSchema.properties)) {
+    if (Object.hasOwn(phraseDefaults, key)) assert.deepEqual(field.default, phraseDefaults[key])
+  }
+  const { id, revision } = await call('create_project', { name: 'Phrases', preset: 'empty' })
+  const target = { id, revision, scene: 2, track: 5 }
+  const project = createProject('empty')
+  const events = (track, options) => phrase(project, track, { ...phraseDefaults, ...options })
+    .steps.flatMap((value, at) => value ? [{ at, ...value }] : [])
+  const variations = [
+    [5, { style: 'chords' }],
+    [6, { style: 'arp', variation: 73, inversion: 2, spread: true, size: 4 }],
+    [4, { style: 'bass', octave: 2, degrees: [-1, 1, 4, 2] }],
+    [2, { style: 'drums', rotation: -2, hits: 7 }]
+  ]
+  for (const [track, options] of variations) {
+    const preview = await call('write_phrase', { ...target, track, ...options, dryRun: true })
+    assert.equal(preview.revision, revision)
+    assert.equal(preview.length, 64)
+    assert.ok(preview.events.length)
+    assert.deepEqual(preview.events, events(track, options))
+  }
+  assert.equal((await call('read_clip', target)).events.length, 0)
+  await call('write_phrase', target, 400)
+  for (const bad of [
+    { style: 'unknown' }, { degrees: [1, 2] }, { degrees: [-8, 0, 0, 0] }, { hits: 17 },
+    { octave: 0 }, { size: 6 }, { rotation: 16 }, { inversion: 5 }, { spread: 1 }, { variation: 100 }
+  ]) await call('write_phrase', { ...target, style: 'arp', ...bad }, 400)
+
+  const saved = await call('write_phrase', { ...target, style: 'chords' })
+  assert.equal(saved.revision, revision + 1)
+  assert.deepEqual(saved.events, events(5, { style: 'chords' }))
+  assert.deepEqual((await call('read_clip', { ...target, revision: saved.revision })).events, saved.events)
+  await call('write_phrase', { ...target, style: 'drums', dryRun: true }, 409)
+
+  const clips = variations.map(([track, phrase]) => ({ scene: 1, track, phrase }))
+  const batch = { id, revision: saved.revision, clips }
+  await call('edit_project', { ...batch, clips: [...clips, { ...clips[0], clear: true }] }, 400)
+  const next = await call('edit_project', batch)
+  assert.equal(next.revision, saved.revision + 1)
+  for (const [track, options] of variations) {
+    const clip = await call('read_clip', { id, scene: 1, track })
+    assert.deepEqual(clip.events, events(track, options))
+  }
+  assert.equal((await call('project_history', { id })).history.length, 3)
 })

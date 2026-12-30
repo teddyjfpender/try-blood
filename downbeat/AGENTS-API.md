@@ -54,6 +54,7 @@ All indices start at **zero**. Each bar has 16 sixteenth-note steps. Each projec
 | `fork_project` | Give an ID and a new name to copy the latest or a specified revision. |
 | `inspect_project` | Get the arrangement, scale, mixer, instrument parameters and clip lengths and hit counts per scene. |
 | `read_clip` | Get occupied steps for an ID, scene and track. Unlisted steps are rests. |
+| `write_phrase` | Preview or replace one clip with four bars of chords, arpeggio, bass or drums. Returns each occupied step. |
 | `edit_project` | Submit an atomic batch with the ID and current revision. Add `dryRun: true` to validate and preview it first. |
 | `preview_timeline` | Run the Blood sequencer for the arrangement or a scene. Page through timed events with `offset` and `limit`. Includes muted tracks. Set `automationTicks` for exact master settings at selected sixteenths of a song. |
 | `analyze_arrangement` | Check routing blocks, nominal pitch classes before tuning, and trigger counts by section after automation, mute and solo. Sustained notes and effects may continue in bars without new triggers. |
@@ -93,6 +94,47 @@ Call `create_project` with `{"name":"Practice","preset":"empty","root":2,"scale"
 ```
 
 The preview should report five occupied steps on track 2 and one on track 5. Set `dryRun` to false and submit the same batch. Read track 5 in scene 0 to check the MIDI pitches 50, 53 and 57. `preview_timeline` should report 12 triggers over two bars. A chord is one trigger.
+
+### Write a four-bar phrase
+
+Use `write_phrase` to generate one 64-step clip with the studio’s Blood engine. Choose a track with the instrument you want. The tool keeps the current sound and mix. It replaces all steps in the selected clip when you save.
+
+```json
+{
+  "id": "<project ID>",
+  "revision": 2,
+  "scene": 1,
+  "track": 6,
+  "style": "arp",
+  "hits": 5,
+  "rotation": 1,
+  "variation": 2,
+  "dryRun": true
+}
+```
+
+Inspect the returned events and repeat the request with `dryRun` set to false to save one new revision. You can try multiple previews against the same revision. The project seed and phrase controls determine the result.
+
+- `style` is required. Choose `chords`, `arp`, `bass` or `drums`.
+- `degrees` takes four zero-based scale degrees from −7 to 7, one per bar. The default is `[0, 3, 1, 4]`. Use the same degrees across pitched tracks to keep their harmony together.
+- `octave` ranges from 1 to 5 and defaults to 3. `size` ranges from 2 to 5 voices and defaults to 3. `inversion` ranges from 0 to 4 and defaults to 0. Set `spread` to true for an open voicing.
+- `hits` ranges from 1 to 16 per bar and defaults to 4. `rotation` shifts the rhythm by −15 to 15 steps and defaults to 0. `variation` ranges from 0 to 99. Zero keeps the base rhythm. Other settings can add a final fill.
+
+For a single revision across multiple tracks, pass the phrase options inside each `edit_project` clip edit. For example, these entries use the same harmonic defaults and give the bass a different rhythm.
+
+```json
+{
+  "id": "<project ID>",
+  "revision": 2,
+  "dryRun": true,
+  "clips": [
+    { "scene": 1, "track": 5, "phrase": { "style": "chords", "hits": 1 } },
+    { "scene": 1, "track": 4, "phrase": { "style": "bass", "octave": 2, "rotation": 2 } }
+  ]
+}
+```
+
+A phrase can be resized and edited further in the same operation. Use a separate clip edit for `copyFrom`, `clear` or `euclidean`, since each replaces the starting material.
 
 ### Editing rules
 

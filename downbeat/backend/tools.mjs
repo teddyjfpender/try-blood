@@ -2,7 +2,7 @@ import { createProject, presets } from '../public/model.mjs'
 import { automationAt, render, sceneBars, totalBars } from '../public/sequence.mjs'
 import { exportMidi } from '../public/midi.mjs'
 import { analyze, compare, scaleMidi, triggerTick } from './review.mjs'
-import { applyEdits, editFields, index, projectFields } from './edits.mjs'
+import { applyEdits, editFields, index, phraseFields, projectFields } from './edits.mjs'
 import { array, checkInput, choice, integer, object, string } from './schema.mjs'
 import { checkProject, ProjectError } from './store.mjs'
 
@@ -17,7 +17,7 @@ function tool(name, description, inputSchema, readOnlyHint, run) {
       name, description, inputSchema,
       annotations: {
         readOnlyHint,
-        destructiveHint: name === 'edit_project' || name === 'restore_project',
+        destructiveHint: ['edit_project', 'write_phrase', 'restore_project'].includes(name),
         idempotentHint: readOnlyHint,
         openWorldHint: false
       }
@@ -28,6 +28,27 @@ function tool(name, description, inputSchema, readOnlyHint, run) {
 
 function metadata({ project, ...summary }) {
   return summary
+}
+
+function describeClip(record, scene, track) {
+  const { length, steps } = record.project.scenes[scene].clips[track]
+  return {
+    ...metadata(record), scene, track, length,
+    events: steps.flatMap((step, at) => step ? [{ at, ...step }] : [])
+  }
+}
+
+function edit(store, input) {
+  const record = store.read(input.id)
+  if (record.revision !== input.revision) {
+    throw new ProjectError(409, 'Project changed. Inspect it again before editing.', record.revision)
+  }
+  applyEdits(record.project, input)
+  if (input.dryRun) {
+    checkProject(record.project)
+    return record
+  }
+  return store.save(record.project, 'agent', input.id, input.revision)
 }
 
 function instrument(track, index) {
@@ -75,13 +96,16 @@ tool('inspect_project', 'Inspect key, mixer, instruments, arrangement and per-tr
 
 tool('read_clip', 'Read all occupied steps of one clip. Indices start at zero. All times are sixteenths. Defaults to latest.',
   object({ ...read, scene: index, track: index }, ['id', 'scene', 'track']), true,
-  (store, { id, revision, scene, track }) => {
-    const record = store.read(id, revision)
-    const { length, steps } = record.project.scenes[scene].clips[track]
-    return {
-      ...metadata(record), scene, track, length,
-      events: steps.flatMap((step, at) => step ? [{ at, ...step }] : [])
-    }
+  (store, { id, revision, scene, track }) => describeClip(store.read(id, revision), scene, track))
+
+tool('write_phrase', 'Replace one clip with four bars of chords, arpeggio, bass or drums in the project key. Returns the generated steps. Use dryRun to preview. Use edit_project with clips[].phrase to write several tracks together.',
+  object({
+    ...read, scene: index, track: index, ...phraseFields,
+    dryRun: { ...editFields.dryRun, description: 'Return generated steps without saving.' }
+  }, ['id', 'revision', 'scene', 'track', 'style']), false,
+  (store, { id, revision, scene, track, dryRun = false, ...phrase }) => {
+    const record = edit(store, { id, revision, dryRun, clips: [{ scene, track, phrase }] })
+    return { dryRun, ...describeClip(record, scene, track) }
   })
 
 tool('preview_timeline', 'Run the Blood sequencer for the song or one scene. Return scheduled triggers with times and durations in seconds, including muted tracks, probability, swing and repeats. This does not measure audio levels.',
@@ -112,16 +136,8 @@ tool('preview_timeline', 'Run the Blood sequencer for the song or one scene. Ret
 tool('edit_project', 'Apply one atomic batch to the inspected revision. Use zero-based indices, MIDI notes or scale degrees and sixteenth-note steps. Project, mixer and scene edits precede clip edits. dryRun previews without saving. On conflict, inspect again and rebase the edits.',
   object({ ...read, ...editFields }, ['id', 'revision']), false,
   (store, input) => {
-    const record = store.read(input.id)
-    if (record.revision !== input.revision) {
-      throw new ProjectError(409, 'Project changed. Inspect it again before editing.', record.revision)
-    }
-    applyEdits(record.project, input)
-    if (input.dryRun) {
-      checkProject(record.project)
-      return { dryRun: true, ...overview(record) }
-    }
-    return metadata(store.save(record.project, 'agent', input.id, input.revision))
+    const record = edit(store, input)
+    return input.dryRun ? { dryRun: true, ...overview(record) } : metadata(record)
   })
 
 tool('analyze_arrangement', 'Find blocked tracks, nominal pitch classes outside the scale before tuning, and sections or bars without new triggers. Track counts include all scheduled events. Section counts reflect master automation and exclude blocked tracks. The analysis uses score events and mixer settings.',

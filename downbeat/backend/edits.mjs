@@ -1,4 +1,5 @@
 import { clip, step, voices } from '../public/model.mjs'
+import { phrase, phraseDefaults, styles } from '../public/phrase.mjs'
 import { euclidean, scaleNote, scales, transpose } from '../public/sequence.mjs'
 import { array, bool, choice, integer, number, object, string } from './schema.mjs'
 import { ProjectError } from './store.mjs'
@@ -30,9 +31,22 @@ const section = object({
   })
 }, ['scene', 'bars'])
 const ramp = object({ from: unit, to: unit }, ['from', 'to'])
+const phraseControls = {
+  style: choice(styles),
+  degrees: { ...array(integer(-7, 7), 4, 'One zero-based scale degree per bar.'), minItems: 4 },
+  octave: integer(1, 5), size: integer(2, 5, 'Chord size'), inversion: integer(0, 4),
+  spread: bool('Use open voicings'), hits: integer(1, 16, 'Hits per bar'),
+  rotation: integer(-15, 15, 'Sixteenths'), variation: integer(0, 99)
+}
+// Advertise the same defaults in the standalone tool and in clip batches.
+export const phraseFields = Object.fromEntries(Object.entries(phraseControls).map(
+  ([key, field]) => [key, { ...field, default: phraseDefaults[key] }]
+))
+
 const clipEdit = object({
   scene: index, track: index,
   copyFrom: object({ scene: index, track: index }, ['scene', 'track']),
+  phrase: object(phraseFields, ['style']),
   length: integer(1, 64, 'Sixteenths. Truncates or pads with silence.'),
   clear: bool('Start with rests'),
   euclidean: object({
@@ -82,7 +96,11 @@ function makeEvent(project, track, { notes, degrees, octave, ...params }) {
 function rewrite(project, edit) {
   const { scene, track, copyFrom, clear, length, events, remove } = edit
   const row = project.scenes[scene].clips
-  const source = copyFrom ? project.scenes[copyFrom.scene].clips[copyFrom.track] : row[track]
+  if (edit.phrase && (copyFrom || clear || edit.euclidean)) {
+    invalid('Use one source per clip edit. A phrase replaces the previous pattern.')
+  }
+  let source = copyFrom ? project.scenes[copyFrom.scene].clips[copyFrom.track] : row[track]
+  if (edit.phrase) source = phrase(project, track, edit.phrase)
   const next = clip(length ?? source.length)
   if (edit.euclidean) {
     const { hits, rotation, ...hit } = edit.euclidean
