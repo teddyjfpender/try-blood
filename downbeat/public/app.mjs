@@ -1,4 +1,7 @@
 import {LibraryPreview} from './gallery.mjs'
+import {Audition} from './audition.mjs'
+import {ops,transformMotif} from './motif.mjs'
+import {detectSpeech} from './speech.mjs'
 import {SliceEditor,uniform,suggestCuts} from './cuts.mjs'
 import {editor as scoreEditor,scoreGesture,transform,moveNote} from './compose.mjs'
 import {songSeconds} from './sequence.mjs'
@@ -229,6 +232,12 @@ function onChange(input) {
   const [key,arg]=input.dataset.change.split(':')
   const value=input.value
   const n=input.type==='number'? Math.round(clamp(Number(value),Number(input.min),Number(input.max))) : Number(value)
+  if (key==='division' && u.slicer) {
+    u.slicer.words.audition.stop()
+    u.slicer.words.span=n
+    return
+  }
+  if (key==='motifTrack') return u.motif?.audition.stop()
   if (key==='scoreScene') {
     pick(n,u.lane)
     if (!t.playing) {
@@ -291,6 +300,61 @@ function dialog(title,html) {
   modal.style.setProperty('--c',colors[u.lane])
   if (!modal.open) modal.showModal()
   for (const input of $$('#modal [data-field]')) showControl(input)
+}
+
+function develop() {
+  const source=current()
+  if (!source.steps.some(Boolean)) return notice('Draw a note first.')
+  const sliced=source.steps.some(s=>s?.slice!=null)
+  const tracks=p().tracks.map((v,i)=>[i,(i+1)+' · '+v.name])
+    .filter(([i])=>i===u.lane || (!sliced && p().tracks[i].voice!=='sample'))
+  u.motif={source,audition:new Audition(t,report)}
+  dialog('Develop a motif',`
+    <div class="motif-pair">
+      <div>${esc(channel().name)} · step ${u.index+1}${view.miniature(source,false)}</div>
+      <div id="variation"></div>
+    </div>
+    <div class="grid motif-options">${ops.map(([k,label])=>b('motif:'+k,label,label,'solid')).join('')}</div>
+    <p role="status" id="motif-help">Choose a variation. Each starts from the original clip.</p>
+    ${choice('motifTrack','Replace clip on',tracks,u.lane)}
+    <div class="row">
+      ${b('soloMotif','Listen to the new part',icon('play',12)+'Solo','solid','disabled')}
+      ${b('mixMotif','Listen to the new part with this scene',icon('play',12)+'With scene','solid','disabled')}
+      <div class="spacer"></div>${b('applyMotif','Replace the destination clip','Replace clip','primary','disabled')}
+    </div>`)
+}
+
+function variation(op) {
+  const draft=u.motif
+  draft.audition.stop()
+  draft.clip=null
+  const help={
+    degreeUp:'Move every note up one degree of the current scale.',
+    degreeDown:'Move every note down one degree of the current scale.',
+    mirror:'Reflect the melody and chords around the selected note, staying in key.',
+    retrograde:'Read the phrase backwards, keeping the length of each sound.',
+    augment:'Double the spacing and duration of the notes.',
+    diminish:'Halve the spacing and duration of the notes.',
+    answer:'Answer the chosen pulse with a quieter fifth one eighth later, in empty spaces only.',
+    breathe:'Leave a sixteenth of silence before the selected pulse in each bar.'
+  }
+  for (const btn of $$('.motif-options button')) {
+    const active=btn.dataset.do==='motif:'+op
+    btn.classList.toggle('lit',active)
+    btn.setAttribute('aria-pressed',active)
+  }
+  const message=$('#motif-help')
+  try {
+    const result=transformMotif(draft.source,p(),op,u.index,u.tone)
+    draft.clip=result
+    $('#variation').innerHTML=ops.find(([k])=>k===op)[1]+' · '+result.length+' steps'+view.miniature(result,false)
+    message.textContent=help[op]
+  } catch(e) {
+    if (!(e instanceof RangeError)) throw e
+    $('#variation').replaceChildren()
+    message.textContent=e.message
+  }
+  for (const btn of $$('#modal [data-do$=Motif]')) btn.disabled=!draft.clip
 }
 
 const field=(label,name,value,max=24,min=null)=>`<label class="field">${esc(label)}<input id="${name}" value="${esc(value)}" ${min===null?'maxlength="'+max+'"':'type="number" min="'+min+'" max="'+max+'"'}></label>`
@@ -542,6 +606,8 @@ modal.addEventListener('close',()=>{
   gallery.stop()
   u.slicer?.stop()
   u.slicer=null
+  u.motif?.audition.stop()
+  u.motif=null
   u.writer?.stop()
   u.writer=null
 })
@@ -759,6 +825,22 @@ async function act(action,event={}) {
   const [key,arg,more]=action.split(':')
   const i=Number(arg),j=Number(more)
   switch(key) {
+    case 'motifs': return develop()
+    case 'motif': return variation(arg)
+    case 'soloMotif': case 'mixMotif': {
+      const {audition,clip}=u.motif
+      return audition.toggle($('#modal [data-do='+key+']'),p(),u.scene,+read('motifTrack'),clip,key==='soloMotif')
+    }
+    case 'applyMotif': {
+      const lane=+read('motifTrack')
+      if (current()!==u.motif.source) throw new Error('The clip changed. Reopen Motif.')
+      edit(project=>{
+        scene().clips[lane]=u.motif.clip
+        validate(project)
+        pick(u.scene,lane)
+      })
+      break
+    }
     case 'play': return (t.playing||t.starting)?t.stop():t.play()
     case 'rewind': return t.seek()
     case 'record': return record()
@@ -820,21 +902,29 @@ async function act(action,event={}) {
       const buffer=engine.sampleBuffer(u.lane)
       if (channel()!==v || !buffer || !v.sample) return notice('Choose a sample first.')
       u.slicer=new SliceEditor(buffer,v,blood,t.context)
-      return u.slicer.open(dialog)
+      return u.slicer.open(dialog,p(),u.scene,u.lane,t,report)
     }
-    case 'detectCuts': case 'equalCuts': {
+    case 'speechCuts': case 'detectCuts': case 'equalCuts': {
       const s=u.slicer
-      s.cuts=key==='equalCuts'?uniform():suggestCuts(s.wave,s.duration)
+      s.stop()
+      s.cuts=key==='equalCuts'?uniform():key==='speechCuts'?detectSpeech(blood,s.wave,s.duration):suggestCuts(s.wave,s.duration)
       return s.draw()
     }
-    case 'testCut': return u.slicer.listen(i)
+    case 'writeWords': case 'wordAt': case 'clearWords': case 'skipWord': case 'soloWords': case 'mixWords':
+      return u.slicer.words.act(key,i)
+    case 'testCut': return u.slicer.words.enter(i)
+    case 'fullCut': return u.slicer.listen(null)
     case 'saveCuts': {
       const s=u.slicer
       if (s.v!==channel()) throw new Error('The sample changed. Reopen the editor.')
+      const phrase=s.words.enabled?s.words.print():null
       edit(project=>{
         channel().sample.cuts=s.cuts.slice()
         channel().voice='sample'
-        if ($('#printCuts').checked) {
+        if (phrase) {
+          scene().clips[u.lane]=phrase
+          focusClip()
+        } else if ($('#printCuts').checked) {
           const printed=clip(16)
           printed.steps=printed.steps.map((_,i)=>step(channel().sample.root,{slice:i,gate:1}))
           scene().clips[u.lane]=printed

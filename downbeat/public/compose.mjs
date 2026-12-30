@@ -146,6 +146,7 @@ export function editor(p,t,u) {
     </div>
     <div class="score-ops row">
       ${b('writer','Generate four bars',icon('spark',14)+'Write','solid write')}
+      ${b('motifs','Develop a motif','Motif','solid')}
       ${[['lead','Voice lead'],['legato','Legato'],['short','Staccato'],['swell','Swell'],['invert','Invert'],['snap','Fit scale'],['down','−8ve'],['up','+8ve']].map(([k,label])=>b('shape:'+k,'Apply '+label+' to this clip',label,'solid')).join('')}
       <div class="spacer"></div>
       <label class="field">Steps <input type="number" min="1" max="64" value="${c.length}" aria-label="Clip length" data-change="length"></label>

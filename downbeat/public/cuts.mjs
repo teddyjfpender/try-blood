@@ -1,3 +1,4 @@
+import {WordGrid} from './word-grid.mjs'
 import {button as b, clamp, esc, count, pad, icon} from './ui.mjs'
 
 export const uniform = () => Array.from({length:15},(_,i)=>(i+1)/16)
@@ -68,15 +69,20 @@ export class SliceEditor {
     this.cuts=v.sample.cuts?.slice()??uniform()
     this.active=0
   }
-  open(dialog) {
+  open(dialog,project,scene,lane,studio,report) {
+    this.words=new WordGrid(this,project,scene,lane,studio,report)
     dialog('Slice editor',`<div class="cut-meta row"><strong>${esc(this.v.sample.name)}</strong>
       <div class="spacer"></div><small>${this.duration.toFixed(2)} SEC · 16 PADS</small></div>
       <div class="cut-paper"><canvas width="1920" height="360" id="cut-view"></canvas></div>
       <div class="cut-keys">${count(16,i=>b('testCut:'+i,'Preview slice '+(i+1),pad(i+1)))}</div>
       <div class="row cut-controls">
+        ${b('fullCut','Listen to the whole trimmed phrase',icon('play',12)+'Full phrase','solid')}
+        ${b('speechCuts','Use pauses and quiet boundaries for speech',icon('wave',13)+'Find pauses','solid')}
         ${b('detectCuts','Place markers near attacks',icon('wave')+'Find attacks','solid')}
         ${b('equalCuts','Reset to equal slices','Equal cuts','solid')}
+        ${b('writeWords','Build a phrase from pads',icon('steps',14)+'Write phrase','solid')}
         <div class="spacer"></div><span id="slice-time"></span></div>
+      ${this.words.markup()}
       <p>Drag any divider. Tap a segment to hear its dry audio. Arrow keys move the selected divider 1 ms. Hold Shift for 10 ms. Cuts apply to every clip on this track.</p>
       <div class="row"><label class="spread"><input type="checkbox" id="printCuts"> Write pads 1–16 to this clip</label><div class="spacer"></div>
       ${b('saveCuts','Save slice markers','Apply cuts','primary')}</div>`)
@@ -89,7 +95,7 @@ export class SliceEditor {
     }
     this.sheet.onpointerdown=e=>{
       const knife=e.target.closest('[data-cut]')
-      if (!knife) return this.listen(this.cuts.filter(t=>t<=at(e)).length)
+      if (!knife) return this.words.enter(this.cuts.filter(t=>t<=at(e)).length)
       const i=+knife.dataset.cut
       knife.setPointerCapture(e.pointerId)
       knife.onpointermove=ev=>this.move(i,at(ev))
@@ -104,22 +110,27 @@ export class SliceEditor {
     this.draw()
   }
   move(i,x) {
+    this.stop()
     this.cuts[i]=clamp(x,(this.cuts[i-1]??0)+.0002,(this.cuts[i+1]??1)-.0002)
     this.active=i+1
     this.draw()
   }
   stop() {
+    this.words?.audition.stop()
+    this.stopSource()
+  }
+  stopSource() {
     this.source?.stop()
     this.source=null
   }
-  listen(i) {
+  listen(i,shift=0) {
     this.stop()
     this.active=i
     this.draw()
     const {ctx,buffer}=this
     const {start,reverse}=this.v.sample
-    const offset=start*buffer.duration+(this.cuts[i-1]??0)*this.duration
-    const len=((this.cuts[i]??1)-(this.cuts[i-1]??0))*this.duration
+    const offset=start*buffer.duration+(i===null?0:(this.cuts[i-1]??0))*this.duration
+    const len=i===null?this.duration:((this.cuts[i]??1)-(this.cuts[i-1]??0))*this.duration
     const src=this.source=ctx.createBufferSource()
     if (reverse) {
       const frames=Math.max(1,Math.round(len*buffer.sampleRate))
@@ -128,17 +139,21 @@ export class SliceEditor {
       for(let c=0;c<buffer.numberOfChannels;c++) src.buffer.copyToChannel(buffer.getChannelData(c).slice(at,at+frames).reverse(),c)
     } else src.buffer=buffer
     const amp=ctx.createGain(), now=ctx.currentTime
+    const ratio=2**(shift/12)
+    src.playbackRate.value=ratio
+    const seconds=len/ratio
     amp.gain.setValueAtTime(0,now)
-    amp.gain.linearRampToValueAtTime(.72,now+Math.min(.002,len*.2))
-    amp.gain.setValueAtTime(.72,now+len*.72)
-    amp.gain.linearRampToValueAtTime(0,now+len)
+    amp.gain.linearRampToValueAtTime(.72,now+Math.min(.002,seconds*.2))
+    amp.gain.setValueAtTime(.72,now+seconds*.72)
+    amp.gain.linearRampToValueAtTime(0,now+seconds)
     src.connect(amp).connect(ctx.destination)
-    src.start(now,reverse?0:offset,len)
+    src.start(now,reverse?0:offset)
+    src.stop(now+seconds)
   }
   draw() {
     const {canvas,wave,active,cuts}=this, ctx=canvas.getContext('2d')
     const {width:w,height:h}=canvas, n=wave.length/2
-    const left=cuts[active-1]??0, right=cuts[active]??1
+    const left=active===null?0:cuts[active-1]??0, right=active===null?1:cuts[active]??1
     const color=getComputedStyle(this.sheet).getPropertyValue('--c').trim()
     ctx.clearRect(0,0,w,h)
     ctx.fillStyle=color+'32'
@@ -157,6 +172,6 @@ export class SliceEditor {
       el.setAttribute('aria-valuetext',Math.round(cuts[i]*this.duration*1000)+' ms')
     })
     document.querySelectorAll('.cut-keys button').forEach((el,i)=>el.classList.toggle('selected',i===active))
-    document.querySelector('#slice-time').textContent='Pad '+pad(active+1)+' · '+Math.round((right-left)*this.duration*1000)+' ms'
+    document.querySelector('#slice-time').textContent=(active===null?'Full phrase':'Pad '+pad(active+1))+' · '+Math.round((right-left)*this.duration*1000)+' ms'
   }
 }
