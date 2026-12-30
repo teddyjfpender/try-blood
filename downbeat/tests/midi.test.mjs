@@ -241,3 +241,18 @@ test('swing moves a ratchet group without merging its individual hits into the n
   assert.equal(render(q).events.length, render(p).events.length)
   assert.match(warnings.join(' '), /Swing on ratchets/)
 })
+
+test('preserve section automation over repeated identical clips without trusting malformed metadata',()=>{
+  const p=createProject('empty')
+  p.scenes[0].clips[0].steps[0]=step(36)
+  p.arrangement=[{scene:0,bars:1,automation:{gain:[0,1.3]}},{scene:0,bars:1,automation:{filter:[-.3,.88],crossfade:[1,-1]}}]
+  const bytes=encode(p)
+  assert.deepEqual(importMidi(bytes).project.arrangement,p.arrangement)
+  const tampered=Buffer.from(bytes)
+  const i=tampered.indexOf('1.3')
+  assert.ok(i>0)
+  tampered[i]=57
+  const loaded=importMidi(tampered).project
+  assert.equal(loaded.arrangement[0].automation,undefined)
+  assert.deepEqual(loaded.arrangement[1].automation,p.arrangement[1].automation)
+})

@@ -45,3 +45,7 @@ const { project: edited, warnings } = importMidi(bytes, 'Take 2.mid')
 ```
 
 Run `node --test tests/midi.test.mjs` from this directory. The tests use generated fixtures, including a simulated controller and device changes. Physical hardware is not required.
+
+### Section envelopes
+
+Downbeat writes an optional sequencer-specific metadata event alongside each automated section marker. Import restores the master gain, filter and crossfader curves where the section start and length still match. Other sequencers may discard these events and will generally play the notes without the master effects. Export WAV for the sound of the mix and a project file for the exact editable score.

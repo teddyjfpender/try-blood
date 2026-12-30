@@ -9,6 +9,28 @@ const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
 const byte = n => clamp(Math.round(n), 0, 127)
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+// SMF sequencer-specific event (noncommercial ID 0x7d). Other players
+// ignore it. Only restore bounded envelopes on unchanged section spans.
+const signature = '\x7dDownbeat/1 '
+function readEnvelope(song, tick, bytes) {
+  if (bytes.length > 512 || song.envelopes.size >= 64) return
+  const text = decoder.decode(bytes)
+  if (!text.startsWith(signature)) return
+  try {
+    const {bars, automation} = JSON.parse(text.slice(signature.length))
+    if (!Number.isInteger(bars) || bars < 1 || bars > 32 || !automation ||
+        Object.getPrototypeOf(automation) !== Object.prototype) return
+    const data = {}
+    for (const [key, values] of Object.entries(automation)) {
+      if (!['gain','filter','crossfade'].includes(key) || !Array.isArray(values) || values.length !== 2) return
+      if (values.some(v => !Number.isFinite(v) || (key === 'gain' ? v < 0 || v > 1.5 : v < -1 || v > 1))) return
+      data[key] = values
+    }
+    song.envelopes.set(tick,{bars,automation:data})
+  } catch {
+    // Broken optional metadata does not invalidate an otherwise usable file.
+  }
+}
 
 function drumVoice(note) {
   if (note === 35 || note === 36) return 'kick'
@@ -72,9 +94,10 @@ export function exportMidi(project, events, seconds) {
       at(0, ...meta(0x59, [fifths & 255, minor]))
     }
     let tick = 0
-    for (const { scene, bars } of project.arrangement) {
+    for (const { scene, bars, automation } of project.arrangement) {
       if (tick >= length) break
       at(tick, ...meta(6, encoder.encode(project.scenes[scene].name)))
+      if (automation) at(tick, ...meta(0x7f, encoder.encode(signature + JSON.stringify({bars, automation}))))
       tick += bars * PPQ * 4
     }
   })]
@@ -169,6 +192,7 @@ function label(text, max) {
 }
 
 function readMeta(song, track, tick, type, bytes) {
+  if (type === 0x7f) return readEnvelope(song, tick, bytes)
   if (type === 3 || type === 6) {
     const name = label(decoder.decode(bytes.subarray(0, 256)), 24)
     if (type === 3) track.name = name
@@ -298,7 +322,7 @@ function readSong(bytes) {
   if (format > 1 || !count || count > 256 || format === 0 && count !== 1)
     throw new Error('Expected MIDI format 0 or 1 with up to 256 tracks')
   if (!ppq || ppq >= 0x8000) throw new Error('MIDI import needs pulses per quarter note (PPQ) timing')
-  const song = { warnings: new Set(), lanes: [], markers: new Map(), ppq, messages: 0, end: 0 }
+  const song = { warnings: new Set(), lanes: [], markers: new Map(), envelopes: new Map(), ppq, messages: 0, end: 0 }
   let tracks = 0
   while (tracks < count) {
     const type = reader.number(4)
@@ -479,7 +503,7 @@ function arrange(song, lanes, bars, size, useMarkers, fold = false) {
       ids.set(key, scene)
       scenes.push({ name: marker(start) ?? `Bar ${start + 1}`, clips })
     }
-    if (prev?.scene === scene && prev.bars + count <= 32) prev.bars += count
+    if (prev?.scene === scene && prev.bars + count <= 32 && !(useMarkers && marker(start))) prev.bars += count
     else if (arrangement.length < 64) arrangement.push({ scene, bars: count })
     else break
     start += count
@@ -514,6 +538,17 @@ export function importMidi(bytes, name = 'MIDI') {
   if (result.folded) song.warnings.add('Minor variations in repeated four-bar phrases were folded to retain more bars.')
   if (result.covered < bars) song.warnings.add(`Imported the first ${result.covered} bars that fit in eight scenes.`)
   Object.assign(project.scenes, result.scenes)
+  let start = 0
+  let restored = 0
+  for (const part of result.arrangement) {
+    const envelope = song.envelopes.get(start * 4 * song.ppq)
+    if (envelope && envelope.bars === part.bars) {
+      part.automation = envelope.automation
+      restored++
+    }
+    start += part.bars
+  }
+  if (restored < song.envelopes.size) song.warnings.add('Some automation could not be matched to the new sections.')
   project.arrangement = result.arrangement
   return { project: validate(project), warnings: [...song.warnings] }
 }
