@@ -5,6 +5,7 @@ import {Library} from './library.mjs'
 import {Transport} from './transport.mjs'
 import {loadBlood,scaleNote,pitchName,scales,pitchNames,render,euclidean,transpose,totalBars,sceneBars,duration} from './sequence.mjs'
 import {clip,step,createProject,defaults,serialize,validate,palette} from './model.mjs'
+import {stretchSample,asSampleURL,tempoChoices} from './audio/stretch.mjs'
 import {analyseTempo,fitBars} from './audio/analysis.mjs'
 import {bounce,decodeSample} from './audio/engine.mjs'
 import {importMidi,exportMidi,connectMidi} from './midi.mjs'
@@ -452,13 +453,7 @@ async function sampleFile(file,lane) {
   if (file.size>4.49*1024*1024) throw new Error('Use a sample below 4.49 MiB')
   const id=library.record.id
   const enabled=t.enable()
-  const data=await new Promise((resolve,reject)=>{
-    const reader=new FileReader()
-    reader.onload=()=>resolve(reader.result.replace(/^data:[^;]*;/,'data:audio/'+(file.type.split('/')[1]||'wav')+';'))
-    reader.onerror=()=>reject(reader.error)
-    reader.readAsDataURL(file)
-  })
-  await enabled
+  const [data]=await Promise.all([asSampleURL(file),enabled])
   const buffer=await decodeSample(t.context,data)
   if (id!==library.record.id) throw new Error('Project changed during import')
   u.lane=lane
@@ -614,18 +609,57 @@ async function fitDialog() {
   for (const bars of [1,2,4]) {
     try {
       const result=fitBars(v,buffer,p().bpm,bars)
-      options.push([bars,bars+' bar'+(bars===1?'':'s')+' · '+result.tune.toFixed(2)+' st'])
+      options.push([bars,bars+' bar'+(bars===1?'':'s'),Math.abs(result.tune)])
     } catch { /* Outside the instrument’s tuning range */ }
   }
   const tip=bpm ? 'Estimated tempo '+bpm.toFixed(1)+' BPM · '+Math.round(confidence*100)+'% confidence'
     : 'No stable pulse detected. Short or syncopated loops can be ambiguous.'
+  const best=options.slice().sort((a,b)=>a[2]-b[2])[0]
+  const choices=tempoChoices(bpm)
   dialog('Fit sample to tempo',`
     <p>${esc(v.sample.name)} · ${seconds.toFixed(2)} s</p>
     <p>${tip}</p>
-    ${bpm?b('match:'+Math.round(bpm),'Match project tempo','Set project tempo to '+Math.round(bpm)+' BPM','solid'):''}
-    ${options.length?choice('fitBars','Length',options,options[0][0])+
-      '<p>Varispeed changes pitch and playback rate across this track. This replaces the selected clip with one continuous sample at the new rate.</p>'+
+    ${choices.length?'<div class="row">Set tempo '+choices.map(n=>b('match:'+n,'Set tempo to '+n,n+' BPM','solid')).join('')+'</div>':''}
+    ${options.length?choice('fitBars','Length',options,best[0])+
+      choice('fitMode','Playback',[['pitch','Keep pitch'],['rate','Varispeed']],best[2]<=12?'pitch':'rate')+
+      '<p id="fitNote"></p><p>Replaces this clip with one continuous hit. Changing the sample affects the entire track. Undo restores the original.</p>'+
       apply('fitApply','Fit to '+p().bpm+' BPM'):'<p>Trim a longer section or choose another sample to fit within two octaves.</p>'}`)
+  if (options.length) fitNote()
+}
+
+function fitNote() {
+  const {tune}=fitBars(channel(),t.engine.sampleBuffer(u.lane),p().bpm,+read('fitBars'))
+  const pitch=read('fitMode')==='pitch'
+  const outside=pitch && Math.abs(tune)>12
+  $('[data-do="fitApply"]').disabled=outside
+  $('#fitNote').textContent=outside?'Keep pitch supports half to double the duration. Choose another length or varispeed.':
+    pitch?'Stretch the selected region to a fresh WAV at the original pitch. Sharp attacks may soften.':
+    'Use the original sample and shift pitch by '+tune.toFixed(2)+' semitones.'
+}
+
+async function applyFit() {
+  const target=+read('fitBars')
+  const buffer=t.engine.sampleBuffer(u.lane)
+  const v=channel()
+  const {tune,note,gate}=fitBars(v,buffer,p().bpm,target)
+  const pitch=read('fitMode')==='pitch'
+  const data=pitch ? await asSampleURL(stretchSample(blood,buffer,v.sample,target*240/p().bpm)) : null
+  if (channel()!==v || !modal.open) return
+  edit(project=>{
+    if (pitch) {
+      v.sample={...v.sample,start:0,end:1,name:v.sample.name.slice(0,83)+' · stretched.wav',data}
+    }
+    const c=clip(gate)
+    c.steps[0]=step(note,{gate})
+    scene().clips[u.lane]=c
+    Object.assign(v,{tune:pitch?0:tune,note,voice:'sample'})
+    validate(project)
+    u.tab='steps'
+    focusClip()
+  },{samples:true})
+  modal.close()
+  await t.preparing
+  display.wave()
 }
 
 function envelopes(i) {
@@ -731,18 +765,7 @@ async function act(action,event={}) {
       u.tab='steps'
       return edit(()=>{delete channel().sample; channel().voice='keys'},{samples:true})
     case 'fit': return fitDialog()
-    case 'fitApply': {
-      const {tune,note,gate}=fitBars(channel(),t.engine.sampleBuffer(u.lane),p().bpm,+read('fitBars'))
-      edit(()=>{
-        const c=clip(gate)
-        c.steps[0]=step(note,{gate})
-        scene().clips[u.lane]=c
-        Object.assign(channel(),{tune,note,voice:'sample'})
-        u.tab='steps'
-        focusClip()
-      })
-      break
-    }
+    case 'fitApply': return applyFit()
     case 'match': edit(project=>project.bpm=clamp(i,60,200)); break
     case 'envelopes': return envelopes(i)
     case 'envelope':
@@ -883,6 +906,7 @@ function handleChange(e) {
   const input=e.target
   if (input.dataset.field) library.group=null
   if (!input.dataset.change) return
+  if (['fitBars','fitMode'].includes(input.dataset.change)) return fitNote()
   if (input.dataset.change==='format') return updateExport()
   if (input.dataset.change==='sliceIndex') {
     if (input.value==='-1') delete u.draft.slice

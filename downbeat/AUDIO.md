@@ -24,17 +24,34 @@ For offline WAVs, choose 44.1 or 48 kHz, 16 or 24 bits and a tail of zero, two o
 1. Drop audio on the intended lane or open **Sample → Load sample**. Mono and stereo PCM WAV are the safest choices. Other codecs depend on the browser's decoder. Use audio no longer than two minutes and below 4.49 MiB per import. The saved project, including base64 audio, must fit in 16 MiB.
 2. Trim with **Start** and **End**. The root is the MIDI pitch at which playback runs at the original speed when Tune is zero. A note one octave higher doubles the rate and halves the duration.
 3. Choose **16 slices** to trigger equal regions within the trim range. Reverse plays each selected region backwards while keeping slice numbers fixed. A short gate can cut a slice before it finishes. Attack, decay and tone also affect sampled notes.
-4. **Fit loop** offers two ways to synchronize. Match the project to the estimated BPM, or resample the selection to fill one, two or four bars at the current tempo. Fitting changes the track's pitch and speed together within two octaves. It replaces the selected clip with one sustained note at the sample root. Duplicate the clip first to keep a different performance.
+4. **Fit loop** lets you set the project tempo from the estimate, including half-time or double-time alternatives within range. To keep the current project tempo, choose one, two or four bars and a fit mode. Fitting replaces the selected clip with a sustained note at the sample root.
+   - **Keep pitch** writes the trimmed region to a fresh 16-bit WAV on this track, using Blood waveform-similarity overlap-add with a shared stereo alignment. It supports half to double the duration. Sharp attacks may soften or double at extreme settings. Undo or restore the previous revision to recover the source.
+   - **Varispeed** retains the original audio bytes and changes pitch and speed together within two octaves. The dialog shows the shift in semitones. Both modes affect every clip on the track.
 
 The Blood tempo estimator examines up to 24 seconds from the selection start. It measures changes in bass-weighted energy and compares the spacing of transients over several beats. It searches 60–200 BPM. Confidence reflects rhythmic agreement, without a statistical guarantee. Syncopation, silence and ambiguous subdivisions can produce a half-time or double-time estimate, or no estimate. Check by ear before changing the project tempo.
 
 ## Shape the sound
 
-- **Instruments.** Blood generates kick, snare, clap, closed and open hats, percussion, rim, bass, acid, sub, pluck, keys, pad, lead, bell and noise. The sampler uses imported audio. Tracks can play chords of up to six notes per step. Up to 32 notes can overlap per lane before the oldest fades out.
-- **Channels.** Notes pass through a resonant low-pass filter, three bands of EQ, drive, a fader, the A/B or THRU route, pan and ducking. Step cutoff locks last until the next hit. Stereo chord spacing happens before track pan. Mute and solo also affect the sends.
-- **Returns.** Delay alternates sides every dotted eighth. Master Delay controls feedback. Reverb uses a seeded stereo impulse with a short pre-delay. Master Reverb controls its return. Pump ducks other voices when a kick plays.
-- **Master.** Sweep Filter below centre to remove high frequencies and above centre to remove bass. Master drive precedes output gain and a soft ceiling. The spectrum displays 48 logarithmic bands between 40 Hz and 16 kHz on standard devices. Blood applies a Hann window and FFT to the post-master waveform. The display shows smoothed peaks in a range of −72 to 0 dBFS.
-- **Arrangement.** Section envelopes set start and end values for gain, filter and crossfade. Blood interpolates each control at sixteenth-note boundaries. The browser schedules ramps between them on the audio clock. Song playback and song WAVs use these envelopes. A single scene uses the manual mixer settings.
+
+### Instruments
+
+Blood generates kick, snare, clap, closed and open hats, percussion, rim, bass, acid, sub, pluck, keys, pad, lead, bell and noise. The sampler uses imported audio. Tracks can play chords of up to six notes per step. Up to 32 notes can overlap per lane before the oldest fades out.
+
+### Channels
+
+Notes pass through a resonant low-pass filter, three bands of EQ, drive, a fader, the A/B or THRU route, pan and ducking. Step cutoff locks last until the next hit. Stereo chord spacing happens before track pan. Mute and solo also affect the sends.
+
+### Returns
+
+Delay alternates sides every dotted eighth. Master Delay controls feedback. Reverb uses a seeded stereo impulse with a short pre-delay. Master Reverb controls its return. Pump ducks other voices when a kick plays.
+
+### Master
+
+Sweep Filter below centre to remove high frequencies and above centre to remove bass. Master drive precedes output gain and a soft ceiling. The spectrum displays 48 logarithmic bands between 40 Hz and 16 kHz on standard devices. Blood applies a Hann window and FFT to the post-master waveform. The display shows smoothed peaks in a range of −72 to 0 dBFS.
+
+### Arrangement
+
+Section envelopes set start and end values for gain, filter and crossfade. Blood interpolates each control at sixteenth-note boundaries. The browser schedules ramps between them on the audio clock. Song playback and song WAVs use these envelopes. A single scene uses the manual mixer settings.
 
 ## Implementation and tests
 
