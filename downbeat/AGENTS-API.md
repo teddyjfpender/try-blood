@@ -106,3 +106,5 @@ The preview should report five occupied steps on track 2 and one on track 5. Set
 ## Check the integration
 
 Run `node --test downbeat/tests/mcp.test.mjs` from the repository root. The test launches real stdio and HTTP subprocesses against temporary libraries. It exercises discovery, validation, dry runs, sequencing, MIDI export, browser updates, concurrent writes and history recovery.
+
+With Playwright and Chromium installed, run `node downbeat/tests/mcp.browser.mjs` to exercise the studio itself. Set `CHROMIUM` to the executable path if it differs from `/usr/bin/chromium`. The test drives a tempo edit while an agent is writing, checks that both mixes survive, and verifies sample replacement and undo. It also checks that ordinary edits reuse audio already saved on that track. Full reads and exported project files still contain the original audio.
