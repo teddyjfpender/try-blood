@@ -716,3 +716,18 @@ button.explore:hover { border-color:var(--accent); color:var(--accent) }
   .score-tools .spacer { display:block; flex-basis:100%; height:0 }
   .score-tools { gap:4px }
 }
+@media(max-width:970px) { .score-tools #live-bpm { display:none } }
+@media(max-width:500px) {
+  .score-detail { display:grid; grid-template-columns:minmax(28px,auto) 1fr 1fr auto 24px; gap:5px }
+  .score-detail strong { max-width:60px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; font-size:12px }
+  .score-detail .tool { width:24px }
+  .score-detail .spacer { display:none }
+  .score-detail .horizontal { min-width:0; gap:3px }
+  .score-detail .horizontal output { width:28px; font-size:10px }
+  .score-detail .solid { padding:4px 6px; font-size:11px }
+  .score-detail .solid svg { display:none }
+  .score-detail strong+.spacer+.solid { grid-column:4 }
+}
+@media(min-width:971px) and (max-height:740px) {
+  :root { --foot:25px }
+}

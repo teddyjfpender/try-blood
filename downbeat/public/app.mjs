@@ -1,6 +1,6 @@
 import {LibraryPreview} from './gallery.mjs'
 import {SliceEditor,uniform,suggestCuts} from './cuts.mjs'
-import {editor as scoreEditor,scoreGesture,transform} from './compose.mjs'
+import {editor as scoreEditor,scoreGesture,transform,moveNote} from './compose.mjs'
 import {songSeconds} from './sequence.mjs'
 import {LiveInput,captureClips} from './live.mjs'
 import {Writer} from './writer.mjs'
@@ -99,7 +99,15 @@ function focusClip() {
 function redraw() {
   if (!library.record) return
   const prior=$('.roll-scroll')
-  const rollPos=prior && prior.dataset.id===u.scene+'.'+u.lane+'.'+u.ghost+'.'+u.fold ? [prior.scrollLeft,prior.scrollTop] : null
+  // Keep the pitch under the pointer anchored if moving the highest or
+  // lowest note extends the range. Redrawing must not move the keyboard.
+  const rollId=[u.scene,u.lane,u.ghost,u.fold].join('.')
+  let anchor
+  if (prior?.dataset.id===rollId) {
+    const rows=prior.querySelectorAll('[data-midi]')
+    const mid=clamp(Math.floor((prior.scrollTop+prior.clientHeight/2-24)/20),0,rows.length-1)
+    anchor={pitch:rows[mid].dataset.midi,y:prior.scrollTop-mid*20,x:prior.scrollLeft,zoom:+prior.dataset.zoom}
+  }
   const piano=$('.piano')?.parentElement
   const rollY=piano?.scrollTop
   const deckScroll=$('#deck').scrollLeft
@@ -117,9 +125,12 @@ function redraw() {
   if ($('.parts')) $('.parts').scrollTop=partsY||0
   const sheet=$('.roll-scroll')
   if (sheet) {
-    sheet.dataset.id=u.scene+'.'+u.lane+'.'+u.ghost+'.'+u.fold
-    sheet.scrollTop=rollPos?.[1]??Math.max(0,(sheet.scrollHeight-sheet.clientHeight)/2)
-    sheet.scrollLeft=rollPos?.[0]??Math.max(0,u.index/current().length*(sheet.scrollWidth-50)-sheet.clientWidth/2)
+    sheet.dataset.id=rollId
+    sheet.dataset.zoom=u.zoom
+    const row=anchor ? [...sheet.querySelectorAll('[data-midi]')].findIndex(r=>r.dataset.midi===anchor.pitch) : -1
+    sheet.scrollTop=row>=0?row*20+anchor.y:(sheet.scrollHeight-sheet.clientHeight)/2
+    const selected=51+(u.index+.5)/current().length*(sheet.scrollWidth-51)
+    sheet.scrollLeft=anchor?.zoom===u.zoom?anchor.x:Math.max(0,selected-sheet.clientWidth/2)
   }
   $('#editor').innerHTML=sheet?'':view.editor(p(),u,t)
   if ($('.piano')) $('.piano').parentElement.scrollTop=rollY??190

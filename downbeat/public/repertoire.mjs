@@ -240,14 +240,14 @@ function duet({p,parts,row}) {
 }
 function club({p,parts,row}) {
   parts([
-    ['Rumble','rumble',.94,0,{tone:.62,decay:.43,drive:.16,reverb:0}],
-    ['Backbeat','snare',.59,-.065,{tone:.58,reverb:.16}],
-    ['Offbeat','open',.34,.21,{decay:.19,tone:.55,low:-7,reverb:.14}],
-    ['Steps','perc',.38,-.26,{delay:.16,reverb:.19,low:-5}],
-    ['Pulse','bass',.76,0,{cutoff:.41,drive:.18,decay:.17,tone:.37,reverb:0,bus:'A'}],
-    ['Prism','stack',.51,-.045,{cutoff:.61,tone:.69,drive:.13,delay:.24,reverb:.22,low:-7,bus:'B'}],
+    ['Rumble','rumble',.96,0,{tone:.78,decay:.408,drive:.24,reverb:0}],
+    ['Backbeat','snare',.74,-.065,{tone:.67,reverb:.16,low:-2,high:1.5}],
+    ['Offbeat','open',.51,.21,{decay:.205,tone:.72,low:-7,high:2.4,reverb:.14}],
+    ['Steps','perc',.44,-.26,{delay:.16,reverb:.19,low:-5,mid:1.2}],
+    ['Pulse','bass',.85,0,{cutoff:.52,drive:.36,decay:.14,tone:.68,low:-1.8,mid:2.5,reverb:0,bus:'A'}],
+    ['Prism','stack',.48,-.045,{cutoff:.61,tone:.75,drive:.13,delay:.27,reverb:.22,low:-7,bus:'B'}],
     ['Halo','strings',.35,.17,{tone:.48,attack:.17,reverb:.47,low:-5,bus:'B'}],
-    ['Rush','noise',.24,-.085,{tone:.71,attack:.16,cutoff:.72,reverb:.33,low:-9,bus:'B'}],
+    ['Rush','noise',.32,-.085,{tone:.74,attack:.056,cutoff:.72,reverb:.38,low:-9,bus:'B'}],
   ], ['Runway','Drive','Flare','Vacuum','Lift','Impact','Overtake','Exit'],
     [8,8,8,8,4,8,12,8], {pump:.71,drive:.12,delay:.39,reverb:.5,gain:.82}, .055)
   p.arrangement[0].automation = {filter:[-.42,0]}
@@ -296,11 +296,14 @@ function club({p,parts,row}) {
           for (let beat=0;beat<16;beat+=4) {
             if ((s===2 || s===7) && b===3 && beat===12) continue
             const key=s===0 || s===7 ? 30 : root
-            if (full && beat!==8) put(4,base+beat+1,key,.36,.71,{cutoff:.31})
-            put(4,base+beat+2,key,.86,full?.88:1.45,{cutoff:peak?.48:.39})
+            // A short upper-register answer reads on small speakers. Keep
+            // the sub alone on alternate pulses and clear the kick's attack.
+            if (full && beat!==8) put(4,base+beat+1,key,.42,.71,{cutoff:.37})
+            const double=full && (beat===0 || beat===8 || peak && b%2===0)
+            put(4,base+beat+2,double?[key,key+12]:key,.88,full?.86:1.45,{cutoff:peak?.62:impact?.53:.39})
             if (full || (s===2 && beat===12)) {
-              const accent=beat===12 && b%2===1
-              put(4,base+beat+3,key+(accent?12:0),accent?.69:.5,.67,{cutoff:accent?.57:.34})
+              const accent=beat===12 && b%2===1 || peak && beat===4
+              put(4,base+beat+3,key+(accent?12:0),accent?.77:.56,.63,{cutoff:accent?.65:.41})
             }
           }
         }
@@ -330,7 +333,9 @@ function club({p,parts,row}) {
         }
         put(7,base,48+7*b,.31+b*.17,b===3?9:15,{cutoff:.43+b*.16})
       } else if ((impact || peak) && b===0) {
-        put(7,base,82,.7,3.4,{cutoff:.88})
+        put(7,base,82,.82,4.4,{cutoff:.95})
+      } else if (full && b===3) {
+        put(7,base+10,74,.46,4.2,{cutoff:.75})
       } else if ((s===1 || s===2) && b===3) put(7,base+4,65,s===1?.36:.57,9)
     }
   }

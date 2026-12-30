@@ -118,6 +118,7 @@ export function editor(p,t,u) {
       ${choose('scoreLane','Track',p.tracks,lane)}
       ${select('ghost','Show another part',ghostChoices,other?u.ghost:-1)}
       <div class="spacer"></div>
+      ${t.mode==='song' && p.arrangement.some(a=>a.tempo)?'<small id="live-bpm"></small>':''}
       ${b('panRoll','Switch between drawing and scrolling',u.panRoll?'Scroll':'Draw','pan-roll '+(u.panRoll?'lit':'solid'))}
       ${b('fold','Hide pitches outside the scale','Fold',u.fold?'lit':'solid')}
       ${b('snapDraw','Snap new notes to the scale','Scale',u.snapDraw?'lit':'solid')}

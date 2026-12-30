@@ -4,6 +4,7 @@ import {pitchName, pitchNames, scales, totalBars, scaleNote, songSeconds} from '
 
 const color = i => `style="--c:${colors[i]}"`
 export function top(p,t,lib,u) {
+  const mapped=t.mode==='song' && p.arrangement.some(a=>a.tempo)
   return `<div class="brand"><img src="mark.svg" width="33" height="33" alt="">Downbeat</div>
     <div class="project">${b('projects','Open projects',`<span id="project-name">${esc(p.name)}</span>${icon('down',14)}`)}
       <div id="saving" class="caption"></div></div>
@@ -14,7 +15,7 @@ export function top(p,t,lib,u) {
       ${tool('play','Play or stop (Space)',t.playing?'stop':'play','primary play',19)}
       ${tool('record','Record pads, keys or MIDI into live clips (R)','rec','red '+(t.recording?'armed':''),20)}
       <div class="counter" title="Bar · beat · sixteenth">001<span>.</span>1<span>.</span>1</div>
-      <label class="tempo" title="Tempo, 60–200 beats per minute"><input data-change="bpm" aria-label="Tempo" type="number" min="60" max="200" step="1" value="${p.bpm}"><small>BPM</small></label>
+      <label class="tempo" title="${mapped?'Project tempo. Section curves in Arrange override this value.':'Tempo, 60–200 beats per minute'}" ><input data-change="bpm" aria-label="Tempo" type="number" min="60" max="200" step="1" value="${p.bpm}"><small>${mapped?'BASE':'BPM'}</small></label>
       ${b('tap','Tap tempo','Tap','subtle tap')}
       ${tool('metronome','Metronome','metro',t.metronome?'lit':'',18)}
     </div>
