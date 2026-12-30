@@ -1,0 +1,108 @@
+import {repertoire,notes} from './repertoire.mjs'
+import {palette,createProject} from './model.mjs'
+import {songSeconds,pitchNames} from './sequence.mjs'
+import {button as b,icon,esc,count,colors} from './ui.mjs'
+import {Transport} from './transport.mjs'
+
+const labels={
+  concerto:['Piano concerto','Solo & orchestra',1],
+  duet:['Cello duet','Chamber music',4],
+  summit:['Melodic techno','Peak time',5],
+  pocket:['Vocal cuts','Intimate electronics',3],
+  fracture2:['Broken beat','Machine rhythm',2],
+  pulse:['Driving house'],fracture:['Broken electronic'],haze:['Melodic house'],echo:['Swung house']
+}
+
+// Fold a time-indexed series of tone curves into compact record sleeves.
+// No image requests, dependencies or pre-rendered media.
+export function sleeve(id) {
+  const keys=['summit','concerto','pocket','duet','fracture2']
+  const index=keys.indexOf(id)
+  const [base,a,z]=[
+    ['#1f122b','#f95538','#ffd2aa'],['#13172f','#778ef6','#bceaff'],
+    ['#352335','#f27e98','#ffd896'],['#22141b','#a65a55','#ffd6ad'],
+    ['#091f21','#5bf3c5','#ebfb98']
+  ][index] || ['#242629','#fff','#ccc']
+  const paths=count(38,i=>{
+    const t=i/37
+    let d=''
+    for(let j=0;j<=100;j++) {
+      const u=j/100, x=u*240
+      let y=0
+      if(index===0) y=148-106*Math.pow(1-Math.abs(2*u-1),2.4)+t*63+6*Math.sin(u*14+t*8)
+      else if(index===1) y=75+t*98+(58-29*t)*Math.sin(u*5+t*3)
+      else if(index===2) y=117+(.32+t)*Math.sin(25*u+t*4)*Math.exp(-Math.pow((u-.45)/.21,2))*64+t*26
+      else if(index===3) y=103+t*36+Math.sin(6*u+(i%2)*Math.PI+t*1.5)*59
+      else y=138+40*t+(j%9<5?1:-1)*Math.cos(Math.floor(j/9)*2+t*7)*45
+      d+=(j?'L':'M')+x.toFixed(1)+' '+y.toFixed(1)
+    }
+    return '<path d="'+d+'" fill="none" stroke="url(#ink-'+id+')" opacity="'+(.45+t*.51)+'" stroke-width="1.5"/>'
+  })
+  return `<svg viewBox="0 0 240 210" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs><linearGradient id="ink-${id}" x1="0" x2="1" y1="0" y2="0.5"><stop stop-color="${a}"/><stop offset="1" stop-color="${z}"/></linearGradient>
+    <radialGradient id="lit-${id}"><stop stop-color="${a}" stop-opacity=".43"/><stop offset="1" stop-color="${base}" stop-opacity="0"/></radialGradient></defs>
+    <rect width="240" height="210" fill="${base}"/><circle cx="120" cy="109" r="142" fill="url(#lit-${id})"/>
+    ${index===0?'<circle fill="#f47446" cx="120" cy="58" r="28"/>':''}${paths}
+  </svg>`
+}
+
+export class LibraryPreview {
+  constructor(onError) { this.onError=onError }
+  show(dialog) {
+    const keys=['summit','concerto','duet','pocket','fracture2'].filter(id=>repertoire[id])
+    const original=['pulse','fracture','haze','echo']
+    dialog('Explore projects',`<div class="gallery">
+      <div class="gallery-top row"><span>Listen to a section, then open your own editable copy.</span><div class="spacer"></div>
+      ${b('import','Import project or MIDI',icon('upload')+'Import','solid')}
+      ${b('newProject:empty','Blank project',icon('plus',14)+'Blank project','primary')}</div>
+      <div class="albums">${keys.map((id,i)=>{
+        const [name,tempo,root,scale]=palette[id]
+        return `<article class="album" style="--c:${colors[[0,6,1,7,4][i]]}">
+          <div class="sleeve">${sleeve(id)}<small>0${i+1} / ${labels[id][0]}</small>
+          ${b('auditionProject:'+id,'Listen to '+name,icon('play',16),'start-piece')}</div>
+          <strong>${esc(name)}</strong>
+          <small>${tempo} BPM · ${pitchNames[root]} ${scale}</small>
+          <p>${esc(notes[id])}</p>
+          ${b('newProject:'+id,'Open '+name,'Open project '+icon('next',13),'solid')}
+        </article>`
+      }).join('')}</div>
+      <div class="row"><small>Original sessions</small><div class="spacer"></div><span id="preview-status" role="status"></span></div>
+      <div class="classics">${original.map((id,i)=>b('newProject:'+id,palette[id][0],'<strong>'+palette[id][0]+'</strong><span>'+labels[id][0]+' · '+palette[id][1]+' BPM</span>','solid template','style="--c:'+colors[i+2]+'"')).join('')}</div>
+    </div>`)
+  }
+  stop() {
+    if (!this.current) return
+    const {t,button}=this.current
+    this.current=null
+    t.stop(true)
+    t.engine?.dispose()
+    t.context?.close().catch(()=>{})
+    button.innerHTML=icon('play',16)
+    button.classList.remove('listening')
+    const status=document.querySelector('#preview-status')
+    if (status) status.textContent=''
+  }
+  async toggle(id,studio) {
+    const same=this.current?.id===id
+    this.stop()
+    if (same) return
+    if (studio.playing||studio.starting) studio.stop()
+    const project=createProject(id)
+    // Preview the arranged tempo and mix envelopes of this section.
+    // The project stays intact for the duration readout and editor.
+    const part=project.arrangement[labels[id][2]]
+    const excerpt={...project,arrangement:[part]}
+    const t=new Transport(()=>excerpt,()=>{},this.onError)
+    const button=document.querySelector('[data-do="auditionProject:'+id+'"]')
+    this.current={id,t,button}
+    t.reset(part.scene)
+    t.mode='song'
+    t.loop=true
+    button.innerHTML=icon('stop',15)
+    button.classList.add('listening')
+    document.querySelector('#preview-status').textContent='Looping '+project.scenes[part.scene].name+' · Full piece '+Math.round(songSeconds(project))+' s'
+    try { await t.play() }
+    catch (err) { if (this.current?.t===t) {this.stop(); throw err} }
+  }
+}
+

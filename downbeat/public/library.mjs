@@ -46,7 +46,7 @@ export class Library {
     const hash = location.hash.slice(1)
     const existing = list.find(p => p.id===hash) || list[0]
     if (existing) this.install(await request('/'+existing.id))
-    else this.install(await request('',{project:createProject()},'POST'))
+    else this.install(await request('',{project:createProject('summit')},'POST'))
     this.stream = new EventSource('/api/events')
     this.stream.onmessage = event => {
       const item = JSON.parse(event.data)

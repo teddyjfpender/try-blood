@@ -1,3 +1,7 @@
+import {LibraryPreview} from './gallery.mjs'
+import {SliceEditor,uniform,suggestCuts} from './cuts.mjs'
+import {editor as scoreEditor,scoreGesture,transform} from './compose.mjs'
+import {songSeconds} from './sequence.mjs'
 import {LiveInput,captureClips} from './live.mjs'
 import {Writer} from './writer.mjs'
 import {Microphone} from './microphone.mjs'
@@ -16,7 +20,7 @@ import * as view from './views.mjs'
 const blood = await loadBlood()
 const u = {
   scene:1, lane:4, tab:'steps', rack:'sound', view:'session', index:2, page:0, octave:3,
-  take:null, midi:null, inputs:[], taps:[], clipboard:null,
+  zoom:1, ghost:-1, fold:false, snapDraw:false, tone:null, take:null, midi:null, inputs:[], taps:[], clipboard:null,
 }
 const modal = $('#modal')
 const p = ()=>library.project
@@ -27,6 +31,7 @@ const transport = new Transport(p, redraw, report)
 const display = new Display(blood,transport,u,p)
 const library = new Library({onStatus:status,onOpen:open,onNotice:notice,onError:report})
 const t = transport
+const gallery = new LibraryPreview(report)
 const live = new LiveInput(transport,p,edit)
 let saveState = 'Saved', noticeTimer
 
@@ -60,15 +65,21 @@ function open(live=false) {
   if (modal.open) modal.close()
   if (!live) {
     t.stop(true)
+    const conducted=p().arrangement.some(a=>a.tempo)
     const hasGroove=p().scenes[1].clips.some(c=>c.steps.some(Boolean))
-    u.scene=hasGroove?1:0
-    u.lane=hasGroove?4:0
+    u.scene=conducted?p().arrangement[0].scene:hasGroove?1:0
+    u.lastMaster=null
+    const clips=p().scenes[u.scene].clips
+    const first=clips.findIndex(c=>c.steps.some(Boolean))
+    u.lane=clips[4].steps.some(Boolean)?4:Math.max(first,0)
+    u.ghost=-1
+    u.tone=null
     u.tab='steps'
     u.rack='sound'
     u.page=u.index=0
     t.reset(u.scene)
-    t.mode='session'
-    u.view='session'
+    t.mode=conducted?'song':'session'
+    u.view=t.mode
     focusClip()
   }
   t.update(true)
@@ -77,6 +88,7 @@ function open(live=false) {
 }
 
 function focusClip() {
+  u.tone=null
   const idx=current().steps.findIndex(Boolean)
   u.index=Math.max(0,idx)
   u.page=Math.floor(u.index/16)
@@ -86,6 +98,8 @@ function focusClip() {
 
 function redraw() {
   if (!library.record) return
+  const prior=$('.roll-scroll')
+  const rollPos=prior && prior.dataset.id===u.scene+'.'+u.lane+'.'+u.ghost+'.'+u.fold ? [prior.scrollLeft,prior.scrollTop] : null
   const piano=$('.piano')?.parentElement
   const rollY=piano?.scrollTop
   const deckScroll=$('#deck').scrollLeft
@@ -95,11 +109,19 @@ function redraw() {
   $('#top').innerHTML=view.top(p(),t,library,u)
   status()
   $('#toolbar').innerHTML=view.toolbar(p(),t,u)
-  const modes={session:view.matrix,song:view.arrangement,mixer:view.mixer,fx:view.performance}
+  $('#stage').classList.toggle('writing',u.view==='compose')
+  $('#deck').setAttribute('aria-label',({compose:'Compose',song:'Arrange',fx:'Perform'})[u.view]||cap(u.view))
+  const modes={compose:scoreEditor,session:view.matrix,song:view.arrangement,mixer:view.mixer,fx:view.performance}
   $('#deck').innerHTML=modes[u.view](p(),t,u)
   $('#deck').scrollLeft=deckScroll
   if ($('.parts')) $('.parts').scrollTop=partsY||0
-  $('#editor').innerHTML=view.editor(p(),u,t)
+  const sheet=$('.roll-scroll')
+  if (sheet) {
+    sheet.dataset.id=u.scene+'.'+u.lane+'.'+u.ghost+'.'+u.fold
+    sheet.scrollTop=rollPos?.[1]??Math.max(0,(sheet.scrollHeight-sheet.clientHeight)/2)
+    sheet.scrollLeft=rollPos?.[0]??Math.max(0,u.index/current().length*(sheet.scrollWidth-50)-sheet.clientWidth/2)
+  }
+  $('#editor').innerHTML=sheet?'':view.editor(p(),u,t)
   if ($('.piano')) $('.piano').parentElement.scrollTop=rollY??190
   $('#inspector').innerHTML=view.inspector(p(),u)
   $('#status').innerHTML=`<i class="status-dot"></i><span>Blood</span><span class="desktop">/</span>
@@ -127,6 +149,7 @@ function selectTrack(lane) {
 }
 
 function launch(s,l=null) {
+  if (u.view==='song') u.view='session'
   pick(s,l??u.lane)
   if (l!==null && !current().steps.some(Boolean)) {
     redraw()
@@ -195,6 +218,18 @@ function onChange(input) {
   const [key,arg]=input.dataset.change.split(':')
   const value=input.value
   const n=input.type==='number'? Math.round(clamp(Number(value),Number(input.min),Number(input.max))) : Number(value)
+  if (key==='scoreScene') {
+    pick(n,u.lane)
+    if (!t.playing) {
+      const part=p().arrangement.findIndex(a=>a.scene===n)
+      if (t.mode==='song' && part>=0) return t.seek(part)
+      t.mode='session'
+      t.reset(n)
+    }
+    return redraw()
+  }
+  if (key==='scoreLane') return selectTrack(n)
+  if (key==='ghost') { u.ghost=n; return redraw() }
   if (key==='bpm') return edit(project=>project.bpm=n)
   if (key==='length') return resize(n)
   if (key==='quantum') { t.quantum=n; return }
@@ -338,11 +373,7 @@ async function revisions() {
 }
 
 function newProject() {
-  const kinds={empty:'Start with eight blank tracks',pulse:'Driving house',fracture:'Broken electronic beats',haze:'Melodic house',echo:'Swing and syncopation'}
-  dialog('New project',`<div class="grid">${Object.entries(kinds).map(([key,desc],i)=>{
-    const [name,bpm]=palette[key]
-    return b('newProject:'+key,name,'<strong>'+(i?name:'Blank project')+'</strong><span>'+desc+(i?' · '+bpm+' BPM':'')+'</span>','solid template',`style="--c:${colors[i+2]}"`)
-  }).join('')}</div><p>Every template opens in a new project. Your existing mix stays in Projects.</p>`)
+  gallery.show(dialog)
 }
 
 function agent() {
@@ -369,20 +400,28 @@ function exportDialog() {
   dialog('Export',`
     ${choice('format','Format',[['wav','Stereo WAV'],['midi','MIDI file'],['json','Project with samples']],'wav')}
     <div class="dialog-body" id="scope-options">
-      ${choice('range','Range',[['song','Song · '+bars+' bars · '+view.timecode(bars*240/p().bpm)],['scene',scene().name+' · '+sceneBars(p(),u.scene)+' bars'],['live','Active clips']],'song')}
+      ${choice('range','Range',[['song','Song · '+bars+' bars · '+view.timecode(songSeconds(p()))],['scene',scene().name+' · '+sceneBars(p(),u.scene)+' bars'],['live','Active clips']],'song')}
       <div class="dialog-body" id="audio-options">
         ${choice('stem','Source',[[-1,'Master'],...p().tracks.map((v,i)=>[i,'Stem · '+v.name])],-1)}
         ${choice('rate','Sample rate',[[44100,'44.1 kHz'],[48000,'48 kHz']],44100)}
         ${choice('bits','Bit depth',[[16,'16 bit'],[24,'24 bit']],24)}
+        ${choice('level','Loudness',[['mix','Preserve mix'],[-20,'−20 LUFS · Dynamic'],[-16,'−16 LUFS · Listening'],[-14,'−14 LUFS · Balanced'],[-10,'−10 LUFS · Loud']],'mix')}
         ${choice('tail','Effect tails',[[0,'None · seamless length'],[2,'2 seconds'],[5,'5 seconds']],2)}
       </div>
     </div>
+    <p id="level-note" hidden>Applies constant gain with a −1 dBTP estimated ceiling. The mix may stay quieter to preserve its dynamics.</p>
+    ${u.lastMaster?'<div class="snapshot last-render"><small>Last bounce</small><br>'+esc(u.lastMaster)+'</div>':''}
     <p id="export-info">Offline mix with track effects and the master chain. Choose a single stem for isolated audio.</p>
     ${apply('download','Export WAV')}`)
 }
 
 function updateExport() {
   const format=read('format')
+  const stem=read('stem')!=='-1'
+  const level=$('[data-change=level]')
+  if (stem) level.value='mix'
+  level.disabled=stem
+  $('#level-note').hidden=format!=='wav'||level.value==='mix'
   $('#scope-options').hidden=format==='json'
   $('#audio-options').hidden=format!=='wav'
   $('#export-info').textContent={
@@ -426,7 +465,18 @@ async function saveFile() {
       action.textContent='Rendering…'
       action.disabled=true
       try {
-        const blob=await bounce(blood,project,events,seconds,{song:scene===null,stem,tail:+read('tail'),rate:+read('rate'),bits:+read('bits')})
+        const target=stem===null && read('level')!=='mix' ? +read('level') : null
+        const id=library.record.id
+        const blob=await bounce(blood,project,events,seconds,{
+          song:scene===null,stem,tail:+read('tail'),rate:+read('rate'),bits:+read('bits'),target,
+          onMeasure:report=>{
+            if (id!==library.record.id) return
+            const num=x=>x==null?'—':x.toFixed(1)
+            u.lastMaster=output+' · '+num(report.lufs)+' LUFS · '+num(report.truePeakDb)+' dBTP est.'+
+              (report.limited?' · Gain capped':'')
+            notice(u.lastMaster)
+          }
+        })
         download(blob,output)
       } finally {
         action.disabled=false
@@ -476,7 +526,11 @@ function cancelMic() {
   microphone.cancel()
 }
 modal.addEventListener('close',()=>{
+  if (modal.open) return
   cancelMic()
+  gallery.stop()
+  u.slicer?.stop()
+  u.slicer=null
   u.writer?.stop()
   u.writer=null
 })
@@ -666,12 +720,13 @@ function envelopes(i) {
   const part=p().arrangement[i]
   u.section=i
   u.ramps=structuredClone(part.automation||{})
+  if (part.tempo) u.ramps.tempo=part.tempo.slice()
   drawRamps()
 }
 
 function drawRamps() {
   const part=p().arrangement[u.section]
-  const labels={gain:'Master level',filter:'Filter',crossfade:'Crossfader'}
+  const labels={tempo:'Tempo · BPM',gain:'Master level',filter:'Filter',crossfade:'Crossfader'}
   dialog('Section '+(u.section+1)+' · Automation',`
     <p>${esc(p().scenes[part.scene].name)} · ${part.bars} bars. Set a start and end value for each active control. Other sections retain their own mix.</p>
     ${Object.entries(labels).map(([key,label])=>{
@@ -713,15 +768,79 @@ async function act(action,event={}) {
     case 'redo': return library.travel(true)
     case 'save': await library.flush(); return notice('Saved · revision '+library.record.revision)
     case 'open': return library.open(arg)
-    case 'new': return newProject()
-    case 'newProject': return library.create(createProject(arg))
+    case 'new': case 'explore': return newProject()
+    case 'auditionProject': return gallery.toggle(arg,t)
+    case 'newProject':
+      gallery.stop()
+      await library.create(createProject(arg))
+      return
+    case 'partClip':
+      pick(p().arrangement[i].scene,j)
+      u.view='compose'
+      if (!t.playing) return t.seek(i)
+      return redraw()
+    case 'playSong': {
+      const at=t.visible.section
+      const part=t.mode==='song' && p().arrangement[at]?.scene===u.scene
+        ? at : p().arrangement.findIndex(a=>a.scene===u.scene)
+      if (t.playing) t.stop(true)
+      t.seek(Math.max(0,part))
+      return t.play()
+    }
+    case 'compose':
+      u.view='compose'
+      return redraw()
+    case 'zoom': u.zoom=clamp(u.zoom+i,1,4); return redraw()
+    case 'panRoll': case 'fold': case 'snapDraw': u[key]=!u[key]; return redraw()
+    case 'shape':
+      edit(()=>scene().clips[u.lane]=transform(current(),p(),arg,u.index))
+      return notice('Clip updated · Undo to compare')
+    case 'listen': return sound([i])
+    case 'focus':
+      if (event.detail) return
+      u.index=i
+      u.tone=j
+      redraw()
+      return sound([j])
+    case 'eraseTone': return eraseTone()
+    case 'cuts': {
+      const v=channel()
+      const engine=await t.enable()
+      const buffer=engine.sampleBuffer(u.lane)
+      if (channel()!==v || !buffer || !v.sample) return notice('Choose a sample first.')
+      u.slicer=new SliceEditor(buffer,v,blood,t.context)
+      return u.slicer.open(dialog)
+    }
+    case 'detectCuts': case 'equalCuts': {
+      const s=u.slicer
+      s.cuts=key==='equalCuts'?uniform():suggestCuts(s.wave,s.duration)
+      return s.draw()
+    }
+    case 'testCut': return u.slicer.listen(i)
+    case 'saveCuts': {
+      const s=u.slicer
+      if (s.v!==channel()) throw new Error('The sample changed. Reopen the editor.')
+      edit(project=>{
+        channel().sample.cuts=s.cuts.slice()
+        channel().voice='sample'
+        if ($('#printCuts').checked) {
+          const printed=clip(16)
+          printed.steps=printed.steps.map((_,i)=>step(channel().sample.root,{slice:i,gate:1}))
+          scene().clips[u.lane]=printed
+          focusClip()
+        }
+        validate(project)
+        u.tab='slices'
+      })
+      break
+    }
     case 'rename': return named('projectName','Rename project',p().name,64)
     case 'saveCopy': return named('copyProject','Save as',p().name.slice(0,55)+' copy',64)
     case 'projectName': edit(project=>project.name=validName()); break
     case 'copyProject': return library.create({...p(),name:validName()})
     case 'history': return revisions()
     case 'restore': return library.restore(i)
-    case 'import': return $('#file').click()
+    case 'import': gallery.stop(); return $('#file').click()
     case 'export': return exportDialog()
     case 'download': return saveFile()
     case 'close': break
@@ -770,11 +889,14 @@ async function act(action,event={}) {
     case 'envelopes': return envelopes(i)
     case 'envelope':
       if (u.ramps[arg]) delete u.ramps[arg]
-      else u.ramps[arg]=[p().master[arg],p().master[arg]]
+      else u.ramps[arg]=arg==='tempo'?[p().bpm,p().bpm]:[p().master[arg],p().master[arg]]
       return drawRamps()
     case 'saveEnvelopes':
       partEdit(items=>{
-        if (Object.keys(u.ramps).length) items[u.section].automation=u.ramps
+        const {tempo,...controls}=u.ramps
+        if (tempo) items[u.section].tempo=tempo
+        else delete items[u.section].tempo
+        if (Object.keys(controls).length) items[u.section].automation=controls
         else delete items[u.section].automation
       })
       break
@@ -784,8 +906,9 @@ async function act(action,event={}) {
     case 'insert': partEdit(a=>a.push({scene:+read('insert'),bars:integer('newBars')})); break
     case 'seek':
       pick(p().arrangement[i].scene,u.lane)
+      if (t.playing) t.stop(true)
       t.seek(i)
-      if (!t.playing) await t.play()
+      await t.play()
       return
     case 'move': return partEdit(a=>{[a[i],a[i+j]]=[a[i+j],a[i]]})
     case 'duplicate': return partEdit(a=>a.splice(i+1,0,structuredClone(a[i])))
@@ -876,7 +999,16 @@ function setValue(input,group=input) {
     }
     edit(()=>obj[key]=value,{group,draw:false})
     if (section==='sample' || ['attack','decay','tone','tune'].includes(key)) display.wave()
-    if (section.startsWith('step')) updatePad()
+    if (section.startsWith('step')) {
+      updatePad()
+      if (u.view==='compose') {
+        const n=+section.slice(4)
+        for (const el of $$('[data-onset="'+n+'"]')) {
+          if (key==='gate') el.style.width=100*Math.min(value,current().length-n)/current().length+'%'
+          if (key==='velocity') el.style.setProperty('--dyn',value)
+        }
+      }
+    }
     for (const other of $$('[data-field="'+input.dataset.field+'"]')) {
       if (other===input) continue
       other.value=value
@@ -907,7 +1039,7 @@ function handleChange(e) {
   if (input.dataset.field) library.group=null
   if (!input.dataset.change) return
   if (['fitBars','fitMode'].includes(input.dataset.change)) return fitNote()
-  if (input.dataset.change==='format') return updateExport()
+  if (['format','level','stem'].includes(input.dataset.change)) return updateExport()
   if (input.dataset.change==='sliceIndex') {
     if (input.value==='-1') delete u.draft.slice
     else u.draft.slice=+input.value
@@ -917,6 +1049,7 @@ function handleChange(e) {
 }
 
 function drag(e) {
+  if (scoreGesture(e,{p,u,clip:current,edit,redraw,sound,report})) return
   const input=e.target.closest('.knob input,.velocity input,.swing input')
   const xy=e.target.closest('.xy')
   const hit=e.target.closest('[data-do^="hold:"],[data-do^="keypad:"],[data-do^="hit:"],[data-do^="slice:"]')
@@ -969,6 +1102,17 @@ function drag(e) {
   el.addEventListener('lostpointercapture',stop)
 }
 
+function eraseTone(index=u.index,note=u.tone) {
+  const s=current().steps[index]
+  if (!s) return
+  const target=s.notes.includes(note)?note:s.notes[0]
+  edit(()=>{
+    s.notes=s.notes.filter(n=>n!==target)
+    if (!s.notes.length) current().steps[index]=null
+    u.tone=s.notes[0]??null
+  })
+}
+
 function keydown(e) {
   if (e.isComposing) return
   if (modal.open) {
@@ -979,6 +1123,25 @@ function keydown(e) {
   const k=e.key.toLowerCase()
   const modifier=e.metaKey||e.ctrlKey
   let action
+  if (u.view==='compose' && !modifier && !e.target.matches('input')) {
+    if (['delete','backspace'].includes(k)) { e.preventDefault(); return eraseTone() }
+    const s=current().steps[u.index]
+    if (s && ['arrowup','arrowdown','arrowleft','arrowright'].includes(k)) {
+      e.preventDefault()
+      const n=s.notes.includes(u.tone)?u.tone:s.notes[0]
+      const delta=k==='arrowright'?1:k==='arrowleft'?-1:0
+      if (e.shiftKey && delta) return edit(()=>s.gate=clamp(s.gate+delta,.1,64))
+      const pitch=clamp(n+(delta?0:(k==='arrowup'?1:-1)*(e.shiftKey?12:1)),0,127)
+      const at=clamp(u.index+delta,0,current().length-1)
+      edit(()=>{
+        moveNote(current(),u.index,at,n,pitch,undefined,e.altKey)
+        u.index=at
+        u.tone=pitch
+        u.page=Math.floor(at/16)
+      })
+      return sound([pitch])
+    }
+  }
   if (modifier) {
     if (k==='s') action='save'
     if (k==='z') action=e.shiftKey?'redo':'undo'
@@ -1026,6 +1189,8 @@ listen('keydown',keydown)
 listen('keyup',e=>live.end(e.code))
 window.addEventListener('blur',()=>{ live.releaseAll(); t.hold(0) })
 listen('contextmenu',event=>{
+  const note=event.target.closest('[data-onset]')
+  if (note) { event.preventDefault(); return eraseTone(+note.dataset.onset,+note.dataset.tone) }
   const cell=event.target.closest('[data-cell]')
   const pad=event.target.closest('[data-pad]')
   const row=event.target.closest('[data-scene]')

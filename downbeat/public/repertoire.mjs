@@ -80,7 +80,7 @@ function chamber({p,parts,row}) {
   ], ['Ritornello','Solo','Dialogue','Tempest','Tutti','Cadenza','Return','Harbour'],
     Array(8).fill(4), {gain:.91,pump:0,drive:.01,delay:0,reverb:.64}, .37)
 
-  // D minor. The C sharp in the dominant and the E flat in the cadenza
+  // D minor. The C sharp in the dominant and the B flat in the cadenza
   // make the final whole step above tonic sound newly clear on the return.
   const harmony = {
     d: [38, [2,5,9,4]],  b: [34, [10,2,5,9]],  g: [43, [7,10,2,9]],
@@ -226,7 +226,7 @@ function duet({p,parts,row}) {
     const {play} = row(s)
     const strength = [.65,.73,.79,.74,.96,.99,.69,.55][s]
     pair.forEach((line,lane) => {
-      const leads = (lane===1)===(s===1 || s===3)
+      const leads = lane===(s===1 || s===3 ? 1 : 0)
       for (let i=0;i<line.length;i+=2) {
         const t = line[i], key = line[i+1]
         if (!key) continue
@@ -311,9 +311,9 @@ function club({p,parts,row}) {
           if (s===1 && b%2===1 && t!==1 && t!==6 && t!==11) continue
           if (lift && base+t>=56) continue
           if (s===3 && t>9) continue
-          const level = full?.87:s===3?.52:.69
+          const level = full?.96:s===3?.52:.69
           const cutoff = lift ? .43 + (base+t)*.007 : peak?.89:impact?.77:s===3?.5:s===1?.64:.69
-          const pitches = peak && t%4===0 ? [key,key+12] : key
+          const pitches = (peak && t%4===0) || (impact && b%2===0 && t===0) ? [key,key+12] : key
           put(5,base+t,pitches,level*(t%4===0?1:.81),gate,{cutoff})
         }
       }
@@ -347,9 +347,9 @@ function pocket({p,parts,row}) {
     ['Tick','hat',.31,.26,{tone:.39,reverb:.14,low:-4}],
     ['Fingers','rim',.31,-.24,{tone:.43,reverb:.22,delay:.18}],
     ['Sub','sub',.66,0,{decay:.24,drive:.14,tone:.31,bus:'A',reverb:0}],
-    ['Felt','felt',.78,-.16,{tone:.33,reverb:.28,delay:.12,drive:.015,bus:'B'}],
-    ['Breath','vowel',.37,.24,{tone:.36,delay:.31,reverb:.49,attack:.047,bus:'B'}],
-    ['Message','sample',1.16,.03,{sample,attack:.006,decay:2.8,cutoff:.92,reverb:.17,delay:.16,bus:'B'}],
+    ['Felt','felt',.68,-.16,{tone:.33,reverb:.28,delay:.12,drive:.015,bus:'B'}],
+    ['Breath','vowel',.31,.24,{tone:.36,delay:.31,reverb:.49,attack:.047,bus:'B'}],
+    ['Message','sample',1.31,.03,{sample,attack:.006,decay:2.8,cutoff:.92,reverb:.17,delay:.16,bus:'B'}],
   ], ['Stairwell','Pulse','Thread','Hold','Call back','Flicker','In reach','Exhale'],
     [4,8,4,8,4,4,8,4], {gain:.87,pump:.39,drive:.035,reverb:.61,delay:.41}, .26)
   p.arrangement[0].automation = {gain:[.76,.87]}
@@ -387,15 +387,15 @@ function pocket({p,parts,row}) {
       const inner = lead(pcs)
       if (s!==4 || b>=2) {
         const t = s===0 || s===7 ? 0 : b%2===0 ? 2 : 1
-        put(5,base+t,inner,.72,full?3.2:7.3,{shift:.071})
-        if (s!==7 || b<3) {
+        put(5,base+t,inner,s===0 && b<2?.47:.72,full?3.2:7.3,{shift:.071})
+        if ((s!==7 || b<3) && (s!==0 || b>=2)) {
           put(5,base+9,inner[2]+12,.43,2.2,{shift:-.064})
           put(5,base+12,inner[3]+12,.53,3.75,{shift:.047})
         }
       }
       if ([0,3,4,5,6,7].includes(s)) {
-        if (s!==4 || b>=2) put(6,base+6,inner[1],s===5?.62:.51,6.2)
-        if (full) put(6,base+14,inner[2],.45,1.9)
+        if ((s!==4 && s!==0) || b>=2) put(6,base+6,inner[1],s===5?.62:.51,6.2)
+        if (full) put(6,base+14,inner[2],.39,1.9)
       }
       if (s===0 || s===4 || s===7 || s===5) {
         if (s===5) {

@@ -1,6 +1,6 @@
 import {voices} from './model.mjs'
 import {colors,format,pad} from './ui.mjs'
-import {totalBars} from './sequence.mjs'
+import {totalBars, tempoAt} from './sequence.mjs'
 import {timecode} from './views.mjs'
 
 export const $ = selector=>document.querySelector(selector)
@@ -93,7 +93,7 @@ export class Display {
       ctx.fillRect(end*w,0,w,h)
       for (let i=0;i<=16;i++) {
         ctx.fillStyle=i===0||i===16?'white':'#ffffff44'
-        ctx.fillRect(w*(start+(end-start)*i/16),0,2,h)
+        ctx.fillRect(w*(start+(end-start)*(v.sample.cuts?.[i-1]??i/16)),0,2,h)
       }
     }
   }
@@ -122,6 +122,13 @@ export class Display {
         const {tick,slots,local}=f
         this.clock.innerHTML = String(1+Math.floor(tick/16)).padStart(3,'0')+'<span>.</span>'+
           (1+Math.floor(tick%16/4))+'<span>.</span>'+(tick%4+1)
+        const bpm = document.querySelector('#live-bpm')
+        if (bpm) bpm.textContent = Math.round(tempoAt(p,tick))+' BPM'
+        const cursor = document.querySelector('#note-head')
+        if (cursor) {
+          cursor.hidden = !t.playing || slots[u.lane]!==u.scene
+          cursor.style.left = (local[u.lane]%p.scenes[u.scene].clips[u.lane].length)*100/p.scenes[u.scene].clips[u.lane].length+'%'
+        }
         this.pads.forEach((pad,i)=>{
           const lane=i%8, scene=i>>3
           const active=slots[lane]===scene

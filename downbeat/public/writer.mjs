@@ -1,5 +1,5 @@
 import {phrase, phraseDefaults, styles} from './phrase.mjs'
-import {scaleNote, pitchName, eventsAt, duration} from './sequence.mjs'
+import {scaleNote, pitchName, eventsAt, duration, songClock} from './sequence.mjs'
 import {button, select, icon, count, esc, clamp} from './ui.mjs'
 import {miniature} from './views.mjs'
 
@@ -20,10 +20,27 @@ export class Writer {
     this.modal=modal
     const v=project.tracks[lane]
     const style=['bass','acid','sub'].includes(v.voice)?'bass':
-      ['keys','pad'].includes(v.voice)?'chords':
-      ['lead','bell','pluck'].includes(v.voice)?'arp':'drums'
+      ['keys','pad','grand','felt','stack','strings'].includes(v.voice)?'chords':
+      ['lead','bell','pluck','cello','vowel'].includes(v.voice)?'arp':'drums'
     this.spec={...phraseDefaults, style, degrees:phraseDefaults.degrees.slice(),
-      hits:{bass:5,arp:8,chords:1,drums:4}[style],octave:style==='bass'?2:style==='arp'?4:3}
+      hits:{bass:5,arp:8,chords:1,drums:4}[style],
+      octave:style==='bass' || v.voice==='cello'?2:style==='arp'?4:3}
+    // Anchor the draft to its cue, even if playback advances while the
+    // writer is open. A short section holds its final tempo for the rest
+    // of the four-bar draft instead of borrowing the next scene's tempo.
+    const current=transport.visible?.section
+    const index=project.arrangement[current]?.scene===scene ? current :
+      project.arrangement.findIndex(part=>part.scene===scene)
+    const part=project.arrangement[index]
+    this.origin=0
+    this.tempoLabel='Scene tempo · '+project.bpm+' BPM'
+    if (transport.mode==='song' && part) {
+      this.origin=songClock(project).parts[index].start
+      if (part.tempo) {
+        this.clock=songClock({...project,arrangement:[part]})
+        this.tempoLabel='Section '+(index+1)+' · '+part.tempo.join(' → ')+' BPM'
+      }
+    }
   }
 
   open(dialog) {
@@ -42,7 +59,7 @@ export class Writer {
         `<label class="field">${label}<input type="number" data-write="${key}" min="${min}" max="${max}" value="${this.spec[key]}"></label>`).join('')}</div>
       <div class="row"><label class="spread"><input type="checkbox" data-write="spread"> Open voicing</label><div class="spacer"></div>
         ${button('varyPhrase','Next variation',icon('random')+'Vary','solid')}</div>
-      <p>The four roots follow the project scale. Set the playing octave separately. Applying replaces just this clip with editable notes.</p>
+      <p>${this.tempoLabel}. The four roots follow the project scale. Applying replaces just this clip with editable notes.</p>
       <div class="row">${button('previewPhrase','Audition phrase',icon('play')+'Audition','solid')}<div class="spacer"></div>
       ${button('acceptPhrase','Write clip','Write clip','primary')}</div>`)
     this.render()
@@ -98,18 +115,20 @@ export class Writer {
     draft.scenes[this.scene]={...scene,clips}
     const start=ctx.currentTime+.08
     const unit=duration(p)
+    const time=this.clock?.time ?? (i=>i*unit)
+    const horizon=.1+.45*(this.clock?15/this.clock.slowest:unit)
     const preview=this.modal.querySelector('[data-do="previewPhrase"]')
     preview.innerHTML=icon('stop')+'Stop'
     let tick=0
     const play=()=>{
-      while (tick<64 && start+tick*unit<ctx.currentTime+.16) {
-        eventsAt(draft,tick,this.lane,this.scene,tick,event=>{
-          event.time+=start+tick*unit
+      while (tick<64 && start+time(tick)<ctx.currentTime+horizon) {
+        eventsAt(draft,this.origin+tick,this.lane,this.scene,tick,event=>{
+          event.time=start+Math.max(0,time(tick)+event.time)
           this.releases.push(engine.play(event))
-        })
+        },this.clock,tick)
         tick++
       }
-      if (ctx.currentTime>=start+64*unit) this.stop()
+      if (ctx.currentTime>=start+time(64)) this.stop()
     }
     play()
     this.timer=setInterval(play,25)

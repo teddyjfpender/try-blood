@@ -24,6 +24,30 @@ export class Transport {
     this.roll = null
   }
 
+  // Cued song frames describe the selected section even before an audio
+  // context exists. Keep the independent Session slots untouched so that
+  // stopping a song cannot replace a live combination of clips.
+  refreshStopped() {
+    if (this.playing) return this.visible
+    let pos = null
+    if (this.mode === 'song') {
+      const p = this.read()
+      if (!Number.isSafeInteger(this.startTick) || this.startTick < 0 ||
+          this.startTick >= songClock(p).ticks) this.startTick = 0
+      pos = position(p, this.startTick)
+    }
+    const tick = pos ? this.startTick : 0
+    const section = pos?.section ?? 0
+    const local = pos?.local ?? 0
+    const frame = this.visible
+    if (frame.time === undefined && frame.tick === tick && frame.section === section &&
+        frame.slots.every((s,i) => s === (pos ? pos.scene : this.slots[i]) && frame.local[i] === local))
+      return frame
+    this.visible = {tick, section, local:Array(8).fill(local),
+      slots:pos ? Array(8).fill(pos.scene) : this.slots.slice()}
+    return this.visible
+  }
+
   async enable() {
     if (!this.context) this.context = new AudioContext({latencyHint:'interactive'})
     const waking = this.context.resume()
@@ -37,6 +61,7 @@ export class Transport {
   }
 
   update(samples=false) {
+    this.refreshStopped()
     if (!this.engine) return
     this.engine.update(this.read())
     if (!this.read().arrangement.some(section => section.automation || section.tempo)) this.engine.resetAutomation()
@@ -62,6 +87,7 @@ export class Transport {
       await this.enable()
       if (this.starting!==token) return
       this.engine.update(this.read())
+      this.refreshStopped()
       this.playing = true
       this.tick = this.mode==='song' ? this.startTick : 0
       this.next = this.context.currentTime+.055
@@ -83,13 +109,17 @@ export class Transport {
     this.roll = null
     this.frames = []
     this.engine?.stop()
-    this.visible = {tick:this.mode==='song'?this.startTick:0, local:this.origins.slice(), slots:this.slots.slice(), section:0}
+    this.refreshStopped()
     if (!quiet) this.notify()
   }
 
-  seek(section=0) {
-    const bars = this.read().arrangement.slice(0,section).reduce((n,item)=>n+item.bars,0)
-    this.startTick = bars*16
+  seek(section) {
+    // A named section always belongs to the arrangement. With no argument
+    // the global rewind button keeps the current performance mode.
+    if (section !== undefined) this.mode = 'song'
+    const parts = this.read().arrangement
+    const index = Number.isInteger(section) ? Math.max(0, Math.min(section,parts.length-1)) : 0
+    this.startTick = 16 * parts.slice(0,index).reduce((n,item)=>n+item.bars,0)
     const resume = this.playing
     this.stop()
     if (resume) this.play().catch(this.onError)
@@ -99,6 +129,7 @@ export class Transport {
     if (this.mode==='song') {
       this.stop(true)
       this.mode = 'session'
+      this.refreshStopped()
     }
     const lanes = track===null ? this.slots.keys() : [track]
     for (const lane of lanes) {
@@ -203,6 +234,7 @@ export class Transport {
   }
 
   advance() {
+    if (!this.playing) return this.refreshStopped()
     while (this.frames.length && this.frames[0].time <= this.context.currentTime) {
       this.visible = this.frames.shift()
     }

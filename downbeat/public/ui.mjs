@@ -12,9 +12,11 @@ export const voiceNames = {
   kick:'Deep Kick', snare:'Wire Snare', clap:'Layer Clap', hat:'Tight Hat', open:'Open Hat',
   perc:'Conga', rim:'Rim Click', bass:'Round Bass', acid:'Acid Bass', sub:'Sub Sine',
   pluck:'Glass Pluck', keys:'Electric Keys', pad:'Air Pad', lead:'Saw Lead', bell:'FM Bell',
-  noise:'White Noise', sample:'Sampler',
+  noise:'White Noise', grand:'Concert grand', felt:'Felt piano', cello:'Solo cello',
+  strings:'Chamber strings', rumble:'Rumble kick', stack:'Unison lead', vowel:'Vowel choir', sample:'Sampler',
 }
 const paths = {
+  compose:'M3 4h11v3H3zM10 10h11v3H10zM3 16h6v3H3zM12 16h5v3h-5z',
   play:'M6 4 20 12 6 20Z', stop:'M5 5h14v14H5Z', rec:'M5 12a7 7 0 1 1 14 0 7 7 0 1 1-14 0',
   back:'M4 5v14M19 5 8 12l11 7Z', prev:'m14 6-6 6 6 6',next:'m10 6 6 6-6 6',
   down:'m6 9 6 6 6-6',up:'m6 15 6-6 6 6',x:'M6 6l12 12M6 18 18 6',
@@ -72,6 +74,7 @@ export const params = {
   velocity:['Velocity',.01,1,.01,.85], gate:['Length',.1,64,.1,1], chance:['Chance',0,1,.01,1],
   shift:['Nudge',-.45,.45,.01,0], repeat:['Repeat',1,8,1,1],
   start:['Start',0,.999,.001,0],end:['End',.001,1,.001,1],root:['Root',0,127,1,60],
+  tempo:['Tempo',40,220,1,120],humanize:['Feel',0,1,.01,0],
   swing:['Swing',0,.75,.01,0],bpm:['Tempo',60,200,1,120],
 }
 export function format(key,value) {
@@ -83,6 +86,7 @@ export function format(key,value) {
     case 'attack': case 'decay':return value>=1 ? value.toFixed(2)+' s' : Math.round(value*1000)+' ms'
     case 'repeat': return value+'×'
     case 'gate': return value.toFixed(1)
+    case 'tempo': return value+' BPM'
     case 'bpm': case 'root': return value
     case 'filter': return value===0?'Open':(value<0?'LP ':'HP ')+Math.abs(Math.round(value*100))
     case 'crossfade': return !value?'C':(value<0?'A ':'B ')+Math.abs(Math.round(value*100))

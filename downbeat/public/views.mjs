@@ -1,12 +1,13 @@
 import {button as b, icon, tool, control, esc, select, colors, count, pad, cap, voiceNames, clamp} from './ui.mjs'
 import {voices} from './model.mjs'
-import {pitchName, pitchNames, scales, totalBars, scaleNote} from './sequence.mjs'
+import {pitchName, pitchNames, scales, totalBars, scaleNote, songSeconds} from './sequence.mjs'
 
 const color = i => `style="--c:${colors[i]}"`
 export function top(p,t,lib,u) {
   return `<div class="brand"><img src="mark.svg" width="33" height="33" alt="">Downbeat</div>
     <div class="project">${b('projects','Open projects',`<span id="project-name">${esc(p.name)}</span>${icon('down',14)}`)}
       <div id="saving" class="caption"></div></div>
+    ${b('explore','Explore projects',icon('disc',16)+'<span>Explore</span>','explore')}
     <div class="transport">
       ${u.take?b('capture','End live recording',icon('stop',11)+'<span class="elapsed">'+timecode(u.take.elapsed)+'</span>','armed red'):''}
       ${tool('rewind','Return to start' ,'back')}
@@ -26,7 +27,7 @@ export function top(p,t,lib,u) {
 }
 
 export function toolbar(p,t,u) {
-  return `<nav>${[['session','Session'],['song','Arrange'],['mixer','Mixer'],['fx','Perform']].map(([key,label]) =>
+  return `<nav>${[['session','Session'],['compose','Compose'],['song','Arrange'],['mixer','Mixer'],['fx','Perform']].map(([key,label]) =>
     b('view:'+key,label,icon(key,16)+label,u.view===key?'on':'')).join('')}</nav>
     <div class="settings">
       ${b('key','Key and scale',icon('notes',14)+pitchNames[p.root]+' '+cap(p.scale)+icon('down',12),'field key')}
@@ -39,7 +40,7 @@ export function toolbar(p,t,u) {
 
 // Timestamps and pitches are drawn directly from each clip, so even an
 // unlaunched pad reveals its rhythm, chord voicing and approximate dynamics.
-export function miniature(c, percussive) {
+export function miniature(c, percussive, pattern=null) {
   const values = c.steps.flatMap(e => e?.notes || [])
   const min = Math.min(...values)
   const spread = Math.max(7,Math.max(...values)-min)
@@ -65,6 +66,13 @@ export function miniature(c, percussive) {
       }
     }
   }
+  if (pattern) {
+    // One reusable cell. The viewport truncates the final partial cycle.
+    const {id,ticks}=pattern
+    return `<svg viewBox="0 0 ${100*ticks/c.length} 26" preserveAspectRatio="none" fill="currentColor" aria-hidden="true">
+      <defs><pattern id="${id}" patternUnits="userSpaceOnUse" width="100" height="26">${rows}</pattern></defs>
+      <rect width="${100*ticks/c.length}" height="26" fill="url(#${id})"/></svg>`
+  }
   return `<svg viewBox="0 0 100 26" preserveAspectRatio="none" fill="currentColor" aria-hidden="true">${rows}</svg>`
 }
 
@@ -85,7 +93,7 @@ function padCell(p,t,u,s,l) {
   const states = [filled?'written':'empty',selected?'selected':'',chosen?'active':'',track.mute?'muted':'']
   const label = `${track.name} · ${p.scenes[s].name} · ${filled?'Launch':'Edit empty clip'}`
   return b(`clip:${s}:${l}`, label,
-    (filled ? miniature(c,voices.indexOf(track.voice)<7) : icon('plus'))+
+    (filled ? miniature(c,voices.indexOf(track.voice)<7||track.voice==='rumble') : icon('plus'))+
     '<i class="progress"></i><i class="cue"></i>', 'pad '+states.join(' '),
     `${color(l)} draggable="true" data-pad="${s}.${l}"`)
 }
@@ -120,11 +128,26 @@ export function arrangement(p,t,u) {
   const bars=totalBars(p)
   let cursor=1
   return `<div class="arrange">
-    <div class="row heading"><strong>Song</strong><span class="muted">${bars} bars · ${timecode(bars*240/p.bpm)}</span>
-      <div class="spacer"></div>${tool('loop','Loop song','loop',t.loop?'lit':'',17)}
+    <div class="row heading"><strong>Song</strong><span class="muted">${bars} bars · ${timecode(songSeconds(p))}</span>
+      <div class="spacer"></div>
+      ${p.arrangement.some(a=>a.tempo)?'<small id="live-bpm"></small>':''}
+      ${control('project','humanize',p.humanize??0,'swing','Feel')}
+      ${tool('loop','Loop song','loop',t.loop?'lit':'',17)}
       ${b('append','Add scene',icon('plus',15)+'Add scene','solid')}</div>
-    <div class="timeline">${p.arrangement.map((a,i)=>b('seek:'+i,'Play from '+p.scenes[a.scene].name,esc(p.scenes[a.scene].name),'block',`style="--c:${colors[a.scene]};flex:${a.bars}"`)).join('')}<i id="songhead"></i></div>
-    <div class="parts">${p.arrangement.map(({scene,bars,automation},i)=>{
+    <div class="score-map">
+      <div class="timeline">${p.arrangement.map((a,i)=>b('seek:'+i,'Play from '+p.scenes[a.scene].name,
+        '<span>'+esc(p.scenes[a.scene].name)+'</span>','block',`style="--c:${colors[a.scene]};flex:${a.bars}"`)).join('')}<i id="songhead"></i></div>
+      <div class="orchestration">${p.tracks.map((track,j)=>`<div class="arr-lane" style="--c:${colors[j]}">
+        ${b('track:'+j,'Select '+track.name,esc(track.name),'part-label'+(j===u.lane?' chosen':''))}
+        ${p.arrangement.map((a,i)=>{
+          const c=p.scenes[a.scene].clips[j]
+          return b('partClip:'+i+':'+j,'Edit '+track.name+' · '+p.scenes[a.scene].name,
+            c.steps.some(Boolean)?miniature(c,voices.indexOf(track.voice)<7||track.voice==='rumble',{id:'motif-'+i+'-'+j,ticks:a.bars*16}):'',
+            'arr-clip','style="flex:'+a.bars+'"')
+        }).join('')}
+      </div>`).join('')}</div>
+    </div>
+    <div class="parts">${p.arrangement.map(({scene,bars,automation,tempo},i)=>{
       const at=cursor
       cursor+=bars
       return `<div class="part" data-section="${i}" ${color(scene)}>
@@ -132,8 +155,8 @@ export function arrangement(p,t,u) {
         <span class="caption">BAR ${pad(at)}</span>
         ${select('section:'+i,'Scene for section '+(i+1),p.scenes.map((s,j)=>[j,s.name]),scene)}
         <label class="field"><input type="number" aria-label="Section ${i+1} bars" min="1" max="32" value="${bars}" data-change="bars:${i}"> bars</label>
-        <div class="part-map">${p.scenes[scene].clips.map((c,j)=>`<i style="background:${c.steps.some(Boolean)?colors[j]:'var(--surface)'}"></i>`).join('')}</div>
-        ${tool('envelopes:'+i,'Automate section '+(i+1),'fx',automation?'lit':'',15)}
+        <div class="part-map">${tempo?'<small>'+tempo[0]+' → '+tempo[1]+'</small>':p.scenes[scene].clips.map((c,j)=>`<i style="background:${c.steps.some(Boolean)?colors[j]:'var(--surface)'}"></i>`).join('')}</div>
+        ${tool('envelopes:'+i,'Automate section '+(i+1),'fx',automation||tempo?'lit':'',15)}
         ${tool('move:'+i+':-1' ,'Move earlier','up','',14,i?'':'disabled')}
         ${tool('move:'+i+':1','Move later','down','',14,i===p.arrangement.length-1?'disabled':'')}
         ${tool('duplicate:'+i,'Repeat section','copy')}
@@ -181,7 +204,7 @@ export function inspector(p,u) {
       <div class="tabs">${['sound','mix','sample'].map(k=>b('rack:'+k,cap(k),cap(k),rack===k?'on':'')).join('')}</div>
       ${rack==='sample'? `<div class="sample">
         <div class="row">${b('loadSample','Import audio',icon('upload')+(sample?'Replace':'Load sample'),'solid')}${b('microphone','Record a microphone sample',icon('rec',13)+'Mic','solid mic')}</div>
-        ${sample? `<div class="dials">${['start','end','root'].map(k=>control('sample',k,sample[k])).join('')}</div>
+        ${sample? `${b('cuts','Edit sample cuts',icon('wave',16)+'Slice editor','solid slice-open')}<div class="dials">${['start','end','root'].map(k=>control('sample',k,sample[k])).join('')}</div>
           <div class="row">${b('fit','Fit loop to tempo','Fit loop','solid')}${b('reverse','Reverse region' ,'Reverse',sample.reverse?'lit':'solid')}${b('chop','Play slices','16 slices','solid')}${tool('dropSample','Remove sample','trash')}</div>`:
           '<p>Drop an audio file onto a track. Trim it here, reverse it or play it in 16 slices.</p>'}
       </div>`:`<div class="dials">${fields.map(k=>control(i,k,v[k])).join('')}</div>`}
@@ -228,6 +251,7 @@ export function editor(p,u,t) {
       <strong>${esc(v.name)} <span>/</span> ${esc(p.scenes[scene].name)}</strong>
       <div class="switch">${[['steps','Steps'],['roll','Piano roll'],['keys','Keys'],...(v.sample?[['slices','Slices']]:[])].map(([k,title])=>b('tab:'+k,title,title,tab===k?'on':'')).join('')}</div>
       <div class="spacer"></div>
+      ${b('compose','Open full note editor',icon('compose',14)+'Edit notes','solid expand-notes')}
       ${b('writer','Write four bars',icon('spark',14)+'Write','solid write')}
       ${tool('generate','Generate Euclidean rhythm','random')}
       ${tool('clipMenu','Clip tools','more','solid',17)}
