@@ -48,6 +48,20 @@ For a longer symphonic programme, sketch a contrast in pace, key, density and in
 
 [Timbre and Orchestration](https://timbreandorchestration.org/syllabi/teaching-timbre-topics/module-iii/application-of-timbre-and-timbral-analysis) offers ways to reason about blend and segregation. Shared attacks and similar envelopes can fuse two sources. Separating their entrances or placing them in different registers makes the counterpoint clearer. [Quartet coordination research](https://www.frontiersin.org/journals/psychology/articles/10.3389/fpsyg.2014.00645/full) and this [review of expressive performance](https://www.frontiersin.org/journals/digital-humanities/articles/10.3389/fdigh.2018.00025/full) inform a distinction between shared phrasing and individual inflection. The timing model below is an engineering heuristic. It does not simulate the feedback musicians exchange.
 
+## Programming a concert
+
+[Daniel Boothe at Symphonicity](https://www.symphonicity.org/blog/part-2-how-do-we-select-the-music) describes choosing a season's central question and testing artistic ambitions against the players' needs. [The Philharmonia's Ben Larpent](https://philharmonia.co.uk/meet-director-of-artistic-planning-ben-larpent/) discusses what a soloist, available forces, programme length and the surrounding repertoire contribute. The [Colorado Symphony](https://coloradosymphony.org/building-a-symphony-season/) includes players in planning the calendar. Downbeat can help compare musical transitions. A real programme still needs musicians' judgement on rehearsal time, playability, stage changes and stamina.
+
+Try a three-part programme built around the question *Who answers a solo voice?* The full mixes in order take about 4 minutes 41 seconds before reverb tails and pauses.
+
+| Order | Listen for | Decision at the join |
+| --- | --- | --- |
+| Salt in the Bow | The cello parts start independently and eventually converge. | Keep the decay of Unison audible. Compare a short breath with four seconds of silence before the next attack. |
+| Tidal Windows | The first movement's two voices become an ensemble answering a piano. Both pieces centre on D minor. | In the cadenza, check that the listener can still hear the soloist's pulse without the orchestra. Let Harbour slow before changing sound world. |
+| Postmark | Two felt pianos answer an actual question. The solo voice is now a speaker. | Listen for whether the first electronic pulse feels intrusive or marks a welcome change of pace. |
+
+Reverse the first two pieces. Does the duet now feel like the private aftermath of a public exchange? Compare the last ten seconds of each outgoing mix and the first ten seconds of the next, then listen in full. Keep the same playback gain in both orders. These are separate projects. Use the exported audio for cross-project comparisons. Within a single work, use **Save as** to compare two orders in **Arrange** without altering the source.
+
 ## Mathematics under the controls
 
 **Voice leading.** A chord's pitch classes describe its membership. The distance between specific voices depends on register and inversion. [Tymoczko's geometric perspective](https://pubmed.ncbi.nlm.nih.gov/16825563/) motivates comparing realizations under octave displacement and permutation. For four distinct pitch classes, [Blood](dsp/composition.blood) enumerates ascending realizations in a bounded register. For each candidate x, previous voicing y and target register c, the cost is
