@@ -7,6 +7,7 @@ For a first mix, launch a scene in **Session**, open **Mixer** and assign one in
 | Control | Result |
 | --- | --- |
 | **Record** in the transport, or R | Overdub note events into playing clips. Edit pitches, timing and velocity afterwards. |
+| **Sample → Mic** | Capture a short take from the selected microphone. Choose Use recording to put it on the lane, or Discard to leave the lane unchanged. |
 | **Perform → Live WAV** | Record the stereo master, including clip launches, rolls, live playing and effects. Stop the take to download it. |
 | **Export → Stereo WAV** | Render the arranged song or a scene offline. Select the whole mix or a single processed stem. |
 | **Export → Project with samples** | Keep a portable, editable copy of the score, mixer, automation and embedded audio. |
@@ -17,6 +18,8 @@ For a first mix, launch a scene in **Session**, open **Mixer** and assign one in
 For offline WAVs, choose 44.1 or 48 kHz, 16 or 24 bits and a tail of zero, two or five seconds. Use zero for exact musical length. A hard cut can still truncate a ringing note or echo. Each export uses a snapshot, so editing a clip during a render leaves the exported take unchanged. A stem isolates its track even if muted or excluded by solo. It keeps channel processing, bus assignment, ducking from audible kicks and master effects. Because the master uses nonlinear saturation and peak control, summed stems can sound different from the full mix.
 
 ## Work with a sample
+
+**Mic** asks for browser permission when you start recording. Use headphones to prevent speaker bleed. Input monitoring stays off. Each take stops at the displayed limit of up to 20 seconds, adjusted for the capture sample rate and import size limit. Closing the dialog releases the input. Saving a microphone sample embeds it in the project, including in exported project files.
 
 1. Drop audio on the intended lane or open **Sample → Load sample**. Mono and stereo PCM WAV are the safest choices. Other codecs depend on the browser's decoder. Use audio no longer than two minutes and below 4.49 MiB per import. The saved project, including base64 audio, must fit in 16 MiB.
 2. Trim with **Start** and **End**. The root is the MIDI pitch at which playback runs at the original speed when Tune is zero. A note one octave higher doubles the rate and halves the duration.

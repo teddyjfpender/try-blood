@@ -169,3 +169,37 @@ test('scheduled crossfades drive the sidechain at event time and stop restores m
   assert.deepEqual(rack.master.gain.calls.slice(-2), [['cancel',1.25],['target',0.4,1.25,0.006]])
   assert.equal(rack.busLevel('A', 2.5), 1)
 })
+
+test('the worklet preserves mono, stereo and silence across a partial block at the limit', async t => {
+  const messages = []
+  let Processor
+  // Stand in for the worklet host and simulate the real transfer semantics.
+  globalThis.AudioWorkletProcessor = class {
+    port = {postMessage(data, transfer) { messages.push(structuredClone(data, {transfer})) }}
+  }
+  globalThis.registerProcessor = (name, cls) => { Processor = cls }
+  t.after(() => {
+    delete globalThis.AudioWorkletProcessor
+    delete globalThis.registerProcessor
+  })
+  await import('../public/audio/capture.mjs')
+  const processor = new Processor({processorOptions:{bits:16, frames:16391}})
+  const left = new Float32Array(16381).fill(0.5)
+  const right = new Float32Array(16381).fill(-0.25)
+  const process = (samples, count) => processor.process([samples], [[new Float32Array(count)]])
+  assert.equal(process([left,right], left.length), true)
+  assert.equal(process([left.subarray(0, 5)], 5), true)
+  assert.equal(process([], 128), false)
+  const [first, last, done] = messages
+  assert.equal(first.length, 16384 * 4)
+  assert.equal(last.length, 7 * 4)
+  assert.deepEqual(done, {frames:16391, limit:true})
+  const pcm = Buffer.concat([first, last])
+  assert.equal(pcm.readInt16LE(0), 16384)
+  assert.equal(pcm.readInt16LE(2), -8192)
+  for (let i=16381; i<16386; i++) {
+    assert.equal(pcm.readInt16LE(4 * i), 16384)
+    assert.equal(pcm.readInt16LE(4 * i + 2), 16384)
+  }
+  assert.ok(pcm.subarray(16386 * 4).every(x => x === 0))
+})

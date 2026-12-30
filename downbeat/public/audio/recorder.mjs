@@ -50,7 +50,9 @@ export class Recorder {
         if (data.limit && !this.finishing) this.onLimit?.(this)
       }
       this.started = this.ctx.currentTime
-      this.source.connect(node).connect(this.ctx.destination)
+      this.source.connect(node)
+      this.connected = true
+      node.connect(this.ctx.destination)
       return this
     } catch (error) {
       this.cleanup()
@@ -87,11 +89,12 @@ export class Recorder {
   }
 
   cleanup() {
+    if (!this.active) return
     this.active = false
     this.onClose()
     this.chunks.length = 0
     if (!this.node) return
-    this.source.disconnect(this.node)
+    if (this.connected) this.source.disconnect(this.node)
     this.node.disconnect()
     this.node.port.close()
     this.node = null

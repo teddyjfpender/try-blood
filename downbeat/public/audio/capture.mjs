@@ -9,6 +9,7 @@ class Capture extends AudioWorkletProcessor {
     this.limit = processorOptions.frames
     this.total = 0
     this.offset = 0
+    this.mono = [null, null]
     this.block = new Uint8Array(16384 * 2 * this.bits / 8)
     this.port.onmessage = ({data}) => {
       if (data === 'stop') {
@@ -34,7 +35,11 @@ class Capture extends AudioWorkletProcessor {
 
   process(inputs, outputs) {
     if (this.done) return false
-    const input = inputs[0]
+    let input = inputs[0]
+    if (input.length === 1) {
+      this.mono[0] = this.mono[1] = input[0]
+      input = this.mono
+    }
     // Even a disconnected input takes up time in a performance. Blank
     // buffers are already zero-filled. The monitor output stays silent.
     let remaining = Math.min(outputs[0][0].length, this.limit - this.total)
