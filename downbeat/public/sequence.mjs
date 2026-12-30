@@ -84,3 +84,18 @@ export function render(project, scene = null) {
   events.sort((a,b) => a.time - b.time || a.track - b.track)
   return {events, seconds}
 }
+
+export const automatedKeys = ['gain', 'filter', 'crossfade']
+
+export function automationAt(project, tick) {
+  const pos = position(project,tick)
+  const item = pos && project.arrangement[pos.section]
+  const values = {}
+  for (const key of automatedKeys) {
+    const range = item?.automation?.[key]
+    values[key] = range
+      ? blood.db_ramp(range[0], range[1], pos.local, 16*item.bars)
+      : project.master[key]
+  }
+  return values
+}

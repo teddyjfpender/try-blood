@@ -64,3 +64,15 @@ test('reject corrupt nested state before any revision becomes playable', () => {
     assert.throws(()=>validate(p))
   }
 })
+
+test('section automation starts, lands and returns to the project mix when seeking', async () => {
+  const {automationAt}=await import('../public/sequence.mjs')
+  const p=createProject('empty')
+  p.arrangement=[{scene:0,bars:1,automation:{filter:[-.5,.5],gain:[0,1],crossfade:[1,-1]}},{scene:1,bars:1}]
+  assert.deepEqual(automationAt(validate(p),0),{filter:-.5,gain:0,crossfade:1})
+  assert.deepEqual(automationAt(p,15),{filter:.5,gain:1,crossfade:-1})
+  assert.deepEqual(automationAt(p,16),{filter:0,gain:p.master.gain,crossfade:0})
+  assert.deepEqual(automationAt(p,5).gain,1/3)
+  p.arrangement[0].automation={gain:[.3,2]}
+  assert.throws(()=>validate(p))
+})

@@ -121,3 +121,20 @@ test "chance endpoints and section boundaries" {
         assert hit(33, i, 2, 4, 1.0) == 1
     }
 }
+
+// A stage envelope reaches its endpoint on the last tick of the section.
+// Both live seeking and offline rendering can evaluate any step directly.
+@export("db_ramp")
+pub fn ramp(start: f64, end: f64, local: i32, length: i32) -> f64 {
+    if local <= 0 || length <= 1 { return start }
+    if local >= length - 1 { return end }
+    let fraction = local.to_f64() / (length - 1).to_f64()
+    start + (end - start) * fraction
+}
+
+test "envelopes are defined at both ends and seek without state" {
+    assert ramp(0.1, 0.7, 0, 16) == 0.1
+    assert ramp(0.1, 0.7, 15, 16) == 0.7
+    assert ramp(-1.0, 1.0, 16, 33) == 0.0
+    assert ramp(1.0, 0.0, 4, 17) == 0.75
+}

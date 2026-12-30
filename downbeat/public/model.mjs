@@ -68,6 +68,9 @@ export function createProject(preset = 'pulse') {
     project.scenes.forEach((s,i) => s.name = 'Scene ' + (i + 1))
   } else {
     for (let i = 0; i < 8; i++) program(project, preset, i)
+    project.arrangement[0].automation = {filter:[-.55,0]}
+    project.arrangement[5].automation = {filter:[0,.44]}
+    project.arrangement[7].automation = {gain:[.8,0]}
   }
   return project
 }
@@ -200,7 +203,11 @@ const validateProject = object({
     clipFields(c,path)
     if (c.length!==c.steps.length) throw new Error('Step count mismatch in '+path)
   })})),
-  arrangement:array(1,64,object({scene:int(0,7),bars:int(1,32)})),
+  arrangement:array(1,64,object({scene:int(0,7),bars:int(1,32)},{
+    automation:object({}, {
+      gain:array(2,2,num(0,1.5)), filter:array(2,2,signed), crossfade:array(2,2,signed),
+    })
+  })),
 })
 
 export function validate(project) {

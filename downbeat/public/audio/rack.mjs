@@ -188,7 +188,7 @@ export class Rack {
     this.master = gain(ctx)
     this.fx = effects(ctx, this)
     this.analyser = ctx.createAnalyser()
-    this.analyser.fftSize = 2048
+    this.analyser.fftSize = ctx.sampleRate > 64000 ? 8192 : 4096
     // Leave 6 dB of headroom at the waveshaper input. Linear below 0.64,
     // then a smooth ceiling below full scale even with excessive boosts.
     const ceiling = shape(ctx, x => {

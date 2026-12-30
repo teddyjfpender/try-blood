@@ -2,6 +2,7 @@ import {room, Sources} from './source.mjs'
 import {Rack} from './rack.mjs'
 import {wav} from './wav.mjs'
 import {Recorder} from './recorder.mjs'
+import {Spectrum} from './analysis.mjs'
 export {decodeSample} from './source.mjs'
 
 function release({source, volume, end}, now) {
@@ -109,6 +110,11 @@ export class Engine {
     }
   }
 
+  spectrum() {
+    this.meter ??= new Spectrum(this.sources.wasm, this.analyser, this.ctx.sampleRate)
+    return this.meter.read()
+  }
+
   async record(options) {
     if (!this.live || this.recording?.active) throw new Error('A live audio session with no active recording is required.')
     const recorder = new Recorder(this.ctx, this.analyser, () => {
@@ -126,6 +132,8 @@ export class Engine {
   }
 
   dispose() {
+    this.meter?.dispose()
+    this.meter = null
     this.recording?.cancel()
     this.recording = null
     for (const voice of this.active) voice.source.stop()

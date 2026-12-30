@@ -86,3 +86,55 @@ test('WAV encodes little-endian interleaved stereo with full-scale saturation', 
   }
   assert.throws(() => wav(buffer, 32))
 })
+
+test('master spectrum follows low, mid and high tones after growing shared Wasm memory', async () => {
+  const {Spectrum} = await import('../public/audio/analysis.mjs')
+  const wasm = await loadBlood()
+  const rate = 48000
+  let hz = 0
+  const analyser = {
+    fftSize:4096,
+    getFloatTimeDomainData(data) {
+      for (let i=0; i<data.length; i++) data[i] = 0.5 * Math.sin(2 * Math.PI * i * hz / rate)
+    },
+  }
+  const meter = new Spectrum(wasm, analyser, rate)
+  assert.ok(meter.read().every(v => v === 0))
+  for (const testHz of [110,440,1000,12000]) {
+    hz = testHz
+    const size = 1024 * 1024
+    const p = wasm.blood_alloc(size, 16) >>> 0
+    for (let i=0; i<12; i++) meter.read()
+    const peak = Math.max(...meter.values)
+    const index = meter.values.indexOf(peak)
+    const bandHz = 40 * 400 ** ((index + 0.5) / meter.values.length)
+    assert.ok(Math.abs(bandHz / hz - 1) < 0.10)
+    assert.ok(peak > 0.86 && peak < 0.93)
+    wasm.blood_free(p, size)
+  }
+  meter.dispose()
+})
+
+test('sample tempo detection follows the trimmed rhythm and fit uses its exact length', async () => {
+  const {analyseTempo, fitBars} = await import('../public/audio/analysis.mjs')
+  const wasm = await loadBlood()
+  const rate = 44100
+  for (const bpm of [90,118,120,124,126,128,138]) {
+    const data = new Float32Array(Math.ceil(rate * 60 / bpm * 16))
+    const buffer = {
+      length:data.length, duration:data.length / rate, sampleRate:rate, numberOfChannels:1,
+      copyFromChannel(dest, channel, start) { dest.set(data.subarray(start, start + dest.length)) },
+    }
+    const track = {sample:{start:0.5, end:1, root:56}}
+    assert.equal(analyseTempo(wasm, buffer, track.sample).bpm, null)
+    for (let i=0; i<8; i++) data[Math.floor((8 + i) * rate * 60 / bpm)] = 1
+    const result = analyseTempo(wasm, buffer, track.sample)
+    assert.ok(Math.abs(result.bpm - bpm) < 0.5, bpm + ' read as ' + result.bpm)
+    assert.ok(result.confidence > 0.5)
+    const fit = fitBars(track, buffer, bpm, 1)
+    assert.ok(Math.abs(fit.tune - 12) < 0.001)
+    assert.equal(fit.note, 56)
+    assert.equal(fit.gate, 16)
+    assert.throws(() => fitBars(track, buffer, bpm, 0.25))
+  }
+})
