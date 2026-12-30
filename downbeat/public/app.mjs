@@ -1,3 +1,4 @@
+import {LiveInput,captureClips} from './live.mjs'
 import {Writer} from './writer.mjs'
 import {Microphone} from './microphone.mjs'
 import {Library} from './library.mjs'
@@ -25,6 +26,7 @@ const transport = new Transport(p, redraw, report)
 const display = new Display(blood,transport,u,p)
 const library = new Library({onStatus:status,onOpen:open,onNotice:notice,onError:report})
 const t = transport
+const live = new LiveInput(transport,p,edit)
 let saveState = 'Saved', noticeTimer
 
 function notice(message) {
@@ -89,7 +91,6 @@ function redraw() {
   const partsY=$('.parts')?.scrollTop
   u.index=clamp(u.index,0,current().length-1)
   u.page=clamp(u.page,0,Math.ceil(current().length/16)-1)
-  document.title=p().name+' · Downbeat'
   $('#top').innerHTML=view.top(p(),t,library,u)
   status()
   $('#toolbar').innerHTML=view.toolbar(p(),t,u)
@@ -138,24 +139,6 @@ function launch(s,l=null) {
 
 function sound(notes=[channel().note],velocity=.86,gate=3,slice=undefined,lane=u.lane) {
   return t.trigger(lane,notes,velocity,gate,slice).catch(report)
-}
-
-async function perform(lane,note,velocity=.86,slice) {
-  const gate=slice===undefined ? 2 : 8
-  const notes=[note]
-  if (t.playing && t.recording) {
-    const target=t.recordingPosition(lane)
-    if (target) {
-      const {scene:s,index}=target
-      edit(project=>{
-        const steps=project.scenes[s].clips[lane].steps
-        const existing=steps[index]
-        const pitches=slice===undefined && existing ? [...new Set([note,...existing.notes])].slice(0,6) : notes
-        steps[index]=step(pitches,{gate,velocity:Math.max(velocity,.01),...(slice===undefined?{}:{slice})})
-      })
-    }
-  }
-  await sound(notes,velocity,gate,slice,lane)
 }
 
 function toggleStep(n,note) {
@@ -385,7 +368,7 @@ function exportDialog() {
   dialog('Export',`
     ${choice('format','Format',[['wav','Stereo WAV'],['midi','MIDI file'],['json','Project with samples']],'wav')}
     <div class="dialog-body" id="scope-options">
-      ${choice('range','Range',[['song','Song · '+bars+' bars · '+view.timecode(bars*240/p().bpm)],['scene',scene().name+' · '+sceneBars(p(),u.scene)+' bars']],'song')}
+      ${choice('range','Range',[['song','Song · '+bars+' bars · '+view.timecode(bars*240/p().bpm)],['scene',scene().name+' · '+sceneBars(p(),u.scene)+' bars'],['live','Active clips']],'song')}
       <div class="dialog-body" id="audio-options">
         ${choice('stem','Source',[[-1,'Master'],...p().tracks.map((v,i)=>[i,'Stem · '+v.name])],-1)}
         ${choice('rate','Sample rate',[[44100,'44.1 kHz'],[48000,'48 kHz']],44100)}
@@ -419,9 +402,14 @@ function download(blob,name) {
 }
 
 async function saveFile() {
-  const project=validate(p())
+  let project=validate(p())
   const format=read('format')
+  const active=read('range')==='live' && format!=='json'
   const scene=read('range')==='song'?null:u.scene
+  if (active) {
+    project={...project,scenes:project.scenes.slice()}
+    project.scenes[scene]={name:'Active clips',clips:captureClips(project,t.visible.slots)}
+  }
   const prefix=project.name+(scene===null?'':' - '+project.scenes[scene].name)
   const action=$('[data-do=download]')
   if (format==='json') download(new Blob([serialize(project)],{type:'application/json'}),project.name+'.downbeat.json')
@@ -532,6 +520,7 @@ async function finishMic() {
 
 async function connect() {
   if (u.midi) {
+    live.releaseAll()
     u.midi()
     u.midi=null
     u.inputs=[]
@@ -539,8 +528,10 @@ async function connect() {
     return
   }
   await t.enable()
-  u.midi=await connectMidi(({note,velocity,off})=>{
-    if (!off) perform(u.lane,note,velocity).catch(report)
+  u.midi=await connectMidi(({note,velocity,off,channel})=>{
+    const id='midi:'+channel+':'+note
+    if (off) live.end(id)
+    else live.start(id,u.lane,note,velocity).catch(report)
   },({inputs})=>{
     u.inputs=inputs
     notice(inputs.length?'Connected · '+inputs.join(', '):'MIDI enabled · waiting for an input')
@@ -579,6 +570,21 @@ function validName() {
   return value
 }
 
+function captureScene() {
+  const slots=t.visible.slots.slice()
+  u.clips=captureClips(p(),slots)
+  const summary=slots.map((s,l)=>'<div class="row"><span style="color:'+colors[l]+'">'+esc(p().tracks[l].name)+
+    '</span><div class="spacer"></div>'+esc(p().scenes[s].name)+'</div>').join('')
+  const empty=p().scenes.findIndex(s=>s.clips.every(c=>!c.steps.some(Boolean)))
+  const destination=empty<0?7:empty
+  dialog('Capture active clips',
+    '<p>Keep the eight active patterns together as a scene. Launches that are still queued are excluded.</p>'+
+    '<div class="snapshot">'+summary+'</div>'+
+    choice('destination','Replace scene',p().scenes.map((s,i)=>[i,s.name]),destination)+
+    field('Scene name','name','Live mix')+
+    '<p>The destination row will be replaced. Undo brings it back.</p>'+apply('printScene','Save scene'))
+}
+
 function sceneMenu(i) {
   u.scene=i
   focusClip()
@@ -586,7 +592,8 @@ function sceneMenu(i) {
   dialog('Scene settings',field('Name','name',scene().name)+apply('renameScene')+
     choice('destination','Copy to',p().scenes.flatMap((s,n)=>n===i?[]:[[n,s.name]]), (i+1)%8)+
     b('copyScene','Copy scene','Replace destination clips','solid')+
-    b('appendCurrent','Add to song','Append 4 bars to song','solid'))
+    b('appendCurrent','Add to song','Append 4 bars to song','solid')+
+    b('captureScene','Capture active clips','Capture active clips…','solid'))
 }
 
 function keyMenu() {
@@ -686,6 +693,17 @@ async function act(action,event={}) {
     case 'close': break
     case 'key': return keyMenu()
     case 'saveKey': edit(project=>{project.root=+read('root'); project.scale=read('scale')}); break
+    case 'captureScene': return captureScene()
+    case 'printScene': {
+      const dest=Number(read('destination'))
+      const name=validName()
+      edit(project=>{
+        project.scenes[dest]={name,clips:u.clips}
+        pick(dest,u.lane)
+      })
+      notice('Scene saved · '+name)
+      break
+    }
     case 'sceneMenu': return sceneMenu(arg===undefined?u.scene:i)
     case 'renameScene': edit(()=>scene().name=validName()); break
     case 'copyScene': edit(project=>project.scenes[read('destination')].clips=structuredClone(scene().clips)); break
@@ -750,9 +768,9 @@ async function act(action,event={}) {
     case 'duplicate': return partEdit(a=>a.splice(i+1,0,structuredClone(a[i])))
     case 'remove': return partEdit(a=>a.splice(i,1))
     case 'fxReset': return edit(project=>Object.assign(project.master,{filter:0,drive:0,pump:0,crossfade:0,delay:.42,reverb:.46}))
-    case 'hit': return perform(i,p().tracks[i].note)
-    case 'slice': return perform(u.lane,channel().sample.root,.9,i)
-    case 'keypad': return perform(u.lane,scaleNote(p(),i,u.octave))
+    case 'hit': return live.start(null,i,p().tracks[i].note)
+    case 'slice': return live.start(null,u.lane,channel().sample.root,.9,i)
+    case 'keypad': return live.start(event.code||event.pointerId,u.lane,scaleNote(p(),i,u.octave))
     case 'tab': u.tab=arg; return redraw()
     case 'octave': u.octave=clamp(u.octave+i,0,7); return redraw()
     case 'page': u.page+=i; u.index=u.page*16; return redraw()
@@ -820,7 +838,7 @@ async function act(action,event={}) {
   modal.close()
 }
 
-function setValue(input) {
+function setValue(input,group=input) {
   const [section,key]=input.dataset.field.split('.')
   const value=Number(input.value)
   if (section==='draft') u.draft[key]=value
@@ -833,7 +851,7 @@ function setValue(input) {
       input.value=obj[key]
       return
     }
-    edit(()=>obj[key]=value,{group:input,draw:false})
+    edit(()=>obj[key]=value,{group,draw:false})
     if (section==='sample' || ['attack','decay','tone','tune'].includes(key)) display.wave()
     if (section.startsWith('step')) updatePad()
     for (const other of $$('[data-field="'+input.dataset.field+'"]')) {
@@ -884,10 +902,11 @@ function drag(e) {
     hit.classList.add('pressed')
     const [key,arg]=hit.dataset.do.split(':')
     if (key==='hold') t.hold(+arg)
-    else act(hit.dataset.do).catch(report)
+    else act(hit.dataset.do,e).catch(report)
     const release=event=>{
       if (event.pointerId!==e.pointerId) return
       if (key==='hold') t.hold(0)
+      if (key==='keypad') live.end(e.pointerId)
       hit.classList.remove('pressed')
       window.removeEventListener('pointerup',release)
       window.removeEventListener('pointercancel',release)
@@ -907,7 +926,7 @@ function drag(e) {
       for (const [name,value] of [['filter',x/rect.width*2-1],['delay',.9*(1-y/rect.height)]]) {
         const field=$('[data-field="master.'+name+'"]')
         field.value=value
-        setValue(field)
+        setValue(field,xy)
       }
     } else {
       const delta=input.closest('.swing') ? ev.clientX-e.clientX : e.clientY-ev.clientY
@@ -980,6 +999,8 @@ listen('dblclick',event=>{
   }
 })
 listen('keydown',keydown)
+listen('keyup',e=>live.end(e.code))
+window.addEventListener('blur',()=>{ live.releaseAll(); t.hold(0) })
 listen('contextmenu',event=>{
   const cell=event.target.closest('[data-cell]')
   const pad=event.target.closest('[data-pad]')

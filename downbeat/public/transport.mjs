@@ -48,7 +48,7 @@ export class Transport {
 
   async trigger(track, notes, velocity=.84, gate=2, slice) {
     const engine = await this.enable()
-    engine.play({track,notes,velocity,duration:duration(this.read())*gate,slice,time:this.context.currentTime+.006})
+    return engine.play({track,notes,velocity,duration:duration(this.read())*gate,slice,time:this.context.currentTime+.006})
   }
 
   async play() {

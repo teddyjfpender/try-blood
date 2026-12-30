@@ -15,7 +15,7 @@ writeFileSync(file, buildPortable())
 const url = pathToFileURL(file).href
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
-  args: ['--autoplay-policy=no-user-gesture-required'],
+  args: ['--autoplay-policy=no-user-gesture-required','--disable-gpu'],
   timeout: 120_000,
 })
 const failures = []

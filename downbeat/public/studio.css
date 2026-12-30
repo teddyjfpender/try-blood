@@ -508,3 +508,4 @@ dialog p { color:var(--soft); font-size:13px; line-height:1.55; margin:0 }
   .edit-top strong { max-width:40% }
   .write.solid { padding:5px 7px; font-size:11px }
 }
+.snapshot { background:#15161a; border-radius:7px; padding:9px 12px; line-height:1.75; font-size:12px }

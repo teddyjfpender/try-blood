@@ -12,7 +12,8 @@ import assert from 'node:assert/strict'
 const {chromium} = createRequire(import.meta.url)('playwright')
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
-  args: ['--autoplay-policy=no-user-gesture-required','--disable-gpu'],
+  args: ['--autoplay-policy=no-user-gesture-required','--disable-gpu','--disable-background-timer-throttling'],
+  timeout: 120000,
 })
 const home = mkdtempSync(join(tmpdir(), 'downbeat-audio-'))
 const server = spawn(process.execPath, ['server.mjs'], {
@@ -27,7 +28,7 @@ try {
   const page = await browser.newPage()
   page.on('pageerror', error => console.error(error))
   page.on('console', message => { if (message.type() === 'info') console.log(message.text()) })
-  await page.goto(url + '/api/projects')
+  await page.goto(url + '/api/projects', {timeout:90000})
   const result = await page.evaluate(async () => {
     const {loadBlood, render} = await import('/sequence.mjs')
     const {createProject} = await import('/model.mjs')
@@ -148,15 +149,18 @@ try {
     engine.automate({gain:0,filter:0,crossfade:0}, ctx.currentTime + 0.01)
     engine.resetAutomation()
     const take = await engine.record({bits:24})
+    console.info('Worklet running at '+ctx.sampleRate+' Hz')
     const bands = engine.spectrum()
     engine.play({...hit, time:ctx.currentTime + 0.05})
     while (take.elapsed < 0.45) await new Promise(resolve => setTimeout(resolve, 20))
     engine.stop()
     const recorded = await take.stop()
+    console.info('Read '+recorded.size+' bytes from the recording')
     const live = await ctx.decodeAudioData(await recorded.arrayBuffer())
     const capped = await new Promise((resolve, reject) => {
       engine.record({seconds:0.09, onError:reject, onLimit:resolve}).catch(reject)
     })
+    console.info('Reached capture limit')
     const limited = await (await capped.stop()).arrayBuffer()
     const discarded = await engine.record()
     discarded.cancel()
