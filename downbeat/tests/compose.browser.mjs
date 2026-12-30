@@ -50,9 +50,15 @@ try {
   await page.goto(pathToFileURL(file).href)
   await click('explore')
   assert.equal(await page.locator('.album').count(),6)
+  for (const [id,transition] of [['summit','Lift → Impact'],['letters','Hush → Reprise']]) {
+    await click('auditionProject:'+id)
+    assert.ok((await page.locator('#preview-status').innerText()).includes(transition))
+    await page.waitForFunction(()=>parseFloat(document.querySelector('.listening + .preview-playhead')?.style.transform.slice(7))>0)
+  }
   await click('auditionProject:duet')
   await page.waitForSelector('.listening')
   await click('auditionProject:duet')
+  assert.equal(await page.locator('.listening').count(),0)
   await click('newProject:concerto')
   await page.waitForSelector('.orchestration')
   assert.equal(await page.locator('.arr-clip').count(),64)

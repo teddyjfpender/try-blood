@@ -2,7 +2,7 @@
 
 How can the same instrument handle a drop, a soloist entering against an orchestra and two cellos losing their sense of agreement? In each case a listener learns an expectation. One sound changes its role while something else lets them keep their bearings.
 
-Open **Explore**. Listen to the section under each play button, then open an editable copy. Select **Arrange** to hear the complete arc. Compare a change at the same listening level, using Undo or an exported second version. These are original short works. The references below informed the experiments. No recordings or scores from those artists are included.
+Open **Explore**. Listen to the transition under each play button, then open an editable copy. Select **Arrange** to hear the complete arc. Compare a change at the same listening level, using Undo or an exported second version. These are original short works. The references below informed the experiments. No recordings or scores from those artists are included.
 
 ## Six experiments
 

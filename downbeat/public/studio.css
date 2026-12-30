@@ -622,7 +622,8 @@ button.explore:hover { border-color:var(--accent); color:var(--accent) }
 .classics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px; margin-top:10px }
 .classics .template { background:#24252d; display:flex; align-items:flex-start; flex-direction:column; gap:3px; color:var(--c); font-size:11px }
 .classics .template strong { font-size:14px; color:var(--ink) }
-#preview-status { font:11px var(--mono); color:var(--accent) }
+#preview-status.active { font:12px var(--mono); color:var(--accent) }
+.preview-playhead { position:absolute; inset:auto 0 0; height:3px; background:var(--accent); transform:scaleX(0); transform-origin:left }
 .last-render { overflow-wrap:anywhere }
 @media(max-width:1260px) {
   .settings { gap:7px }

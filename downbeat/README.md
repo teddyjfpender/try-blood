@@ -18,7 +18,7 @@ To take the instrument offline, run `node downbeat/portable.mjs Downbeat.html` a
 
 ## Listen first
 
-A new library opens on **Black Meridian**. Choose **Explore** for six new scores and the four earlier sessions. Each cover plays a section. **Open project** creates a new, editable copy. The songs use the same synthesis and arrangement engine as your own work. The only bundled sample is a four-second original AI-generated spoken line.
+A new library opens on **Black Meridian**. Choose **Explore** for six new scores and the four earlier sessions. Each cover loops two connected sections. The line below the artwork shows how far through the transition you are. **Open project** creates a new, editable copy. The songs use the same synthesis and arrangement engine as your own work. The only bundled sample is a four-second original AI-generated spoken line.
 
 ![Audition six projects before opening editable copies](../docs/explore.png)
 

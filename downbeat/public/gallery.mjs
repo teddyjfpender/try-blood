@@ -5,13 +5,20 @@ import {button as b,icon,esc,count,colors} from './ui.mjs'
 import {Transport} from './transport.mjs'
 
 const labels={
-  letters:['Tape house','Reworked voice',5],
-  concerto:['Piano concerto','Solo & orchestra',1],
-  duet:['Cello duet','Chamber music',4],
-  summit:['Melodic techno','Peak time',5],
-  pocket:['Vocal cuts','Intimate electronics',3],
-  fracture2:['Broken beat','Machine rhythm',2],
+  letters:['Tape house',4],
+  concerto:['Piano concerto',0],
+  duet:['Cello duet',3],
+  summit:['Melodic techno',4],
+  pocket:['Vocal cuts',0],
+  fracture2:['Broken beat',2],
   pulse:['Driving house'],fracture:['Broken electronic'],haze:['Melodic house'],echo:['Swung house']
+}
+
+// Audition a transition at its written tempo and mix. In particular, a
+// build or a spoken sentence should resolve before the preview repeats.
+export function previewPair(id,project) {
+  const start=labels[id][1]
+  return {...project,arrangement:project.arrangement.slice(start,start+2)}
 }
 
 // Fold a time-indexed series of tone curves into compact record sleeves.
@@ -54,35 +61,45 @@ export class LibraryPreview {
     const keys=['summit','concerto','duet','pocket','fracture2','letters'].filter(id=>repertoire[id])
     const original=['pulse','fracture','haze','echo']
     dialog('Explore projects',`<div class="gallery">
-      <div class="gallery-top row"><span>Listen to a section, then open your own editable copy.</span><div class="spacer"></div>
+      <div class="gallery-top row"><span id="preview-status" role="status">Play a transition, then open your own editable copy.</span><div class="spacer"></div>
       ${b('import','Import project or MIDI',icon('upload')+'Import','solid')}
       ${b('newProject:empty','Blank project',icon('plus',14)+'Blank project','primary')}</div>
       <div class="albums">${keys.map((id,i)=>{
         const [name,tempo,root,scale]=palette[id]
         return `<article class="album" style="--c:${colors[[0,6,1,7,4,2][i]]}">
           <div class="sleeve">${sleeve(id)}<small>0${i+1} / ${labels[id][0]}</small>
-          ${b('auditionProject:'+id,'Listen to '+name,icon('play',16),'start-piece')}</div>
+          ${b('auditionProject:'+id,'Listen to '+name,icon('play',16),'start-piece','aria-pressed="false"')}<div class="preview-playhead"></div></div>
           <strong>${esc(name)}</strong>
           <small>${tempo} BPM · ${pitchNames[root]} ${scale}</small>
           <p>${esc(notes[id])}</p>
           ${b('newProject:'+id,'Open '+name,'Open project '+icon('next',13),'solid')}
         </article>`
       }).join('')}</div>
-      <div class="row"><small>Original sessions</small><div class="spacer"></div><span id="preview-status" role="status"></span></div>
+      <div class="row"><small>Original sessions</small></div>
       <div class="classics">${original.map((id,i)=>b('newProject:'+id,palette[id][0],'<strong>'+palette[id][0]+'</strong><span>'+labels[id][0]+' · '+palette[id][1]+' BPM</span>','solid template','style="--c:'+colors[i+2]+'"')).join('')}</div>
     </div>`)
   }
   stop() {
     if (!this.current) return
-    const {t,button}=this.current
+    const {t,button,frame,player}=this.current
     this.current=null
+    cancelAnimationFrame(frame)
     t.stop(true)
-    t.engine?.dispose()
-    t.context?.close().catch(()=>{})
+    const release=()=>{
+      t.engine?.dispose()
+      t.context?.close().catch(()=>{})
+    }
+    if (player) player.then(release,release)
+    else release()
     button.innerHTML=icon('play',16)
     button.classList.remove('listening')
+    button.setAttribute('aria-pressed','false')
+    button.nextElementSibling.style.transform='scaleX(0)'
     const status=document.querySelector('#preview-status')
-    if (status) status.textContent=''
+    if (status) {
+      status.classList.remove('active')
+      status.textContent='Play a transition, then open your own editable copy.'
+    }
   }
   async toggle(id,studio) {
     const same=this.current?.id===id
@@ -90,21 +107,36 @@ export class LibraryPreview {
     if (same) return
     if (studio.playing||studio.starting) studio.stop()
     const project=createProject(id)
-    // Preview the arranged tempo and mix envelopes of this section.
-    // The project stays intact for the duration readout and editor.
-    const part=project.arrangement[labels[id][2]]
-    const excerpt={...project,arrangement:[part]}
-    const t=new Transport(()=>excerpt,()=>{},this.onError)
+    const excerpt=previewPair(id,project)
+    const t=new Transport(()=>excerpt,()=>{},err=>{
+      if (this.current?.t===t) { this.stop(); this.onError(err) }
+    })
     const button=document.querySelector('[data-do="auditionProject:'+id+'"]')
-    this.current={id,t,button}
-    t.reset(part.scene)
+    const preview=this.current={id,t,button}
+    t.reset(excerpt.arrangement[0].scene)
     t.mode='song'
     t.loop=true
     button.innerHTML=icon('stop',15)
     button.classList.add('listening')
-    document.querySelector('#preview-status').textContent='Looping '+project.scenes[part.scene].name+' · Full piece '+Math.round(songSeconds(project))+' s'
-    try { await t.play() }
+    button.setAttribute('aria-pressed','true')
+    const status=document.querySelector('#preview-status')
+    const names=excerpt.arrangement.map(a=>project.scenes[a.scene].name)
+    const length=songSeconds(excerpt)
+    status.classList.add('active')
+    status.textContent=names.join(' → ')+' · '+Math.round(length)+' s loop · '+Math.round(songSeconds(project))+' s full piece'
+    try {
+      preview.player=t.play()
+      await preview.player
+      if (this.current!==preview) return
+      const start=t.visible.time??t.frames[0]?.time??t.context.currentTime
+      const update=()=>{
+        if (this.current!==preview) return
+        const position=Math.max(0,t.context.currentTime-start)%length
+        button.nextElementSibling.style.transform='scaleX('+position/length+')'
+        preview.frame=requestAnimationFrame(update)
+      }
+      update()
+    }
     catch (err) { if (this.current?.t===t) {this.stop(); throw err} }
   }
 }
-
