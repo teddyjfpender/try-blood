@@ -1,0 +1,9 @@
+Package {
+    name: "downbeat"
+    src: "."
+    version: "0.1.0"
+    entry: "downbeat.clock"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["db_*"] }
+}
