@@ -1,0 +1,275 @@
+namespace downbeat
+
+// Two-pole resonator y[n] = 2 r cos(w) y[n-1] - r² y[n-2].
+// Generate a decaying mode with one multiply-add pair per sample. Compute
+// cos(w) as 1 - 2sin²(w/2) for accurate tuning close to DC. Stop once this
+// component is below -84 dB relative to its attack.
+priv fn piano_mode(mut out: [f32], rate: f64, hz: f64, seconds: f64, amp: f64, phase: f64) {
+    let delta = hz / rate
+    let radius = falloff(seconds, rate)
+    let half = wave(0.5 * delta)
+    let a = 2.0 * radius * (1.0 - 2.0 * half * half)
+    let b = radius * radius
+    let older = amp * wave(phase - delta) / radius
+    let last = amp * wave(phase)
+    let count = std.num.min(out.len(), (9.7 * seconds * rate).to_u64())
+    for i in 0u64..count {
+        out[i] += last.to_f32()
+        let next = a * last - b * older
+        older = last
+        last = next
+    }
+}
+
+// A modal approximation, not a finite-element string solver. Partials of
+// stiff strings stretch with k. Normalize by the first mode to keep A4 at
+// 440 Hz. A sheltered mode of the bridge-coupled unison outlasts the
+// initial prompt sound. Both decay faster in the treble.
+priv fn hammer_piano(mut out: [f32], n: Note, velocity: f64) {
+    for x in mut out { x = 0.0 }
+    let felt = n.voice == 17
+    let key = std.f64.clamp(n.hz / 440.0, 0.05, 10.0)
+    let stiffness = 0.000072 + 0.000009 / key + 0.00027 * key * key
+    let bass = std.f64.clamp(1.0 - key * 2.6, 0.0, 1.0)
+    let hardness = (0.09 + 0.41 * n.tone + 0.50 * velocity * velocity) * if felt { 0.51 } else { 1.0 }
+    let strike = 0.064 - 0.018 * std.f64.min(key, 1.6)
+    // Treble hammers supply a bright, short-lived leading mode. Decouple
+    // this from the softer long-lived riding partials of the struck string.
+    let treble = if felt { 0.0 } else { std.f64.clamp((key - 0.27) * 1.52, 0.0, 1.0) }
+    let duration = n.decay * (0.42 + 0.23 * bass) / (0.75 + 0.42 * key)
+    // The hammer's contact window suppresses high partials at low velocity.
+    // The notch at the strike point also moves across the keyboard.
+    let width = 1.5 + 7.5 * hardness + 2.0 * bass
+    let cutoff = 810.0 + 5450.0 * hardness * hardness
+    let state = n.seed
+    let spice = white(mut state)
+    let detune = (0.00105 + 0.00023 * spice) / (0.65 + 0.35 * key)
+    for mode in 1u32..23 {
+        let k = mode.to_f64()
+        let hz = n.hz * k * std.f64.sqrt((1.0 + stiffness * k * k) / (1.0 + stiffness))
+        if hz > n.rate * 0.445 { break }
+        let d = k - 1.0
+        let contact = (hz - n.hz) / cutoff
+        let spectral = 1.0 / (1.0 + contact * contact + d * d / (width * width))
+        let shape = wave(k * strike) / (k * wave(strike))
+        let strength = 1.0 / (1.0 + d * (0.7 - 0.37 * hardness - 0.29 * bass))
+        let bridge = 1.0 - 0.68 / (1.0 + hz * hz / 10500.0)
+        let weight = bridge * shape * spectral * strength * (1.0 + 0.09 * white(mut state))
+        let upper = treble * d / (d + 0.8)
+        let amp = (0.55 - 0.14 * hardness) * weight * (1.0 + 0.044 * treble - 0.53 * upper)
+        let phase = 0.04 + 0.17 * white(mut state)
+        let loss = duration / (1.0 + 0.011 * k * k + hz * 0.00023)
+        if mode > 1 && mode < 11 && treble > 0.0 {
+            let click = weight * upper * (0.31 + 0.37 * hardness)
+            piano_mode(mut out, n.rate, hz * (1.0 + k * 0.0018), 0.065 / (1.0 + 0.14 * d), click, phase)
+        }
+        let pair = if mode < 6 && n.hz > 53.0 { 0.26 } else { 0.0 }
+        let split = if mode % 2 == 0 { detune } else { -detune }
+        piano_mode(mut out, n.rate, hz, loss, amp * (1.0 - pair), phase)
+        if pair > 0.0 {
+            piano_mode(mut out, n.rate, hz * (1.0 + split), loss * 2.15, amp * pair, phase + 0.035)
+        }
+    }
+
+    let dt = 1.0 / n.rate
+    let length = (out.len() - 1).to_f64() * dt
+    let start = std.f64.max(n.attack, 0.0015 + 0.0055 * (1.0 - hardness))
+    let release = std.f64.max(dt, length - n.gate)
+    let contact_loss = falloff(0.009 + 0.012 * (1.0 - hardness), n.rate)
+    let contact_depth = if felt { 0.137 } else { 0.128 + 0.164 * hardness }
+    // Broad, fixed keybed modes couple into the hammer impulse. Their
+    // pitch stays with the wood as the player moves up the keyboard.
+    if !felt {
+        let wood_hit = 0.049 + 0.068 * hardness
+        piano_mode(mut out, n.rate, 118.0 + 5.0 * spice, 0.022, wood_hit, 0.18)
+        piano_mode(mut out, n.rate, 314.0 - 8.0 * spice, 0.017, wood_hit * 0.76, 0.31)
+        piano_mode(mut out, n.rate, 1962.0 + 49.0 * spice, 0.009, wood_hit * hardness, 0.02)
+        if n.hz * 7.25 < n.rate * 0.42 {
+            piano_mode(mut out, n.rate, n.hz * 7.25, 0.034, 0.18 * hardness * treble, 0.28)
+        }
+    }
+    let contact_filter = 1.0 - falloff(1.0 / (std.f64.TAU * (650.0 + 3600.0 * hardness)), n.rate)
+    let thud_filter = 1.0 - falloff(0.0014, n.rate)
+    let noise: f64 = 0.0
+    let wood: f64 = 0.0
+    let hammer: f64 = 1.0
+    let damper: f64 = 0.0
+    let damping = falloff(0.018, n.rate)
+    let lifted = true
+    for i in 0u64..out.len() {
+        let t = i.to_f64() * dt
+        noise += contact_filter * (white(mut state) - noise)
+        wood += thud_filter * (noise - wood)
+        if lifted && t >= n.gate {
+            lifted = false
+            damper = 1.0
+        }
+        let impact = hammer * contact_depth * (noise + wood * 4.6)
+        let stop = 0.34 * damper * (1.0 - damper) * wood
+        let env = onset(t, start) * fade(t, length, release)
+        out[i] = ((out[i].to_f64() + impact + stop) * env).to_f32()
+        hammer *= contact_loss
+        damper *= damping
+    }
+}
+
+// Parallel band-pass sections approximate the resonant body seen at the
+// bridge. The modes stay fixed as the bow sweeps harmonics through them.
+// Their input is x[n] - x[n-2], shared by all sections of the same body.
+@derive(Copy)
+priv struct BodyMode {
+    gain: f64
+    a: f64
+    b: f64
+    last: f64
+    older: f64
+}
+
+priv fn body_mode(rate: f64, hz: f64, q: f64, gain: f64) -> BodyMode {
+    let delta = std.f64.min(0.43, hz / rate)
+    let alpha = 0.5 * wave(delta) / q
+    let half = wave(0.5 * delta)
+    BodyMode {
+        gain: gain * alpha / (1.0 + alpha),
+        a: 2.0 * (1.0 - 2.0 * half * half) / (1.0 + alpha),
+        b: (1.0 - alpha) / (1.0 + alpha),
+        last: 0.0, older: 0.0,
+    }
+}
+
+priv fn body_response(mut mode: BodyMode, x: f64) -> f64 {
+    let y = x * mode.gain + mode.last * mode.a - mode.older * mode.b
+    mode.older = mode.last
+    mode.last = y
+    y
+}
+
+priv fn bowed(mut out: [f32], n: Note, velocity: f64) {
+    let section = n.voice == 19
+    let dt = 1.0 / n.rate
+    let length = (out.len() - 1).to_f64() * dt
+    let release = std.f64.max(dt, length - n.gate)
+    let delta = n.hz * dt
+    let state = n.seed
+    let speed = 5.27 + 0.39 * white(mut state) + 0.15 * velocity
+    let arc = std.f64.max(n.gate, 0.08)
+    // A solo stroke starts with imperfect grip. Vary the contact point,
+    // pitch settling and bow acceleration per key and pressure level.
+    let touch = if section { 0.0 } else { white(mut state) }
+    let bow_start = 0.151 - 0.071 * velocity + 0.025 * touch
+    let start = std.f64.max(n.attack, std.f64.min(arc * 0.46, if section { 0.13 } else { bow_start }))
+    let grip = 0.051 + 0.018 * touch
+    let pressure = 0.62 * n.tone + 0.38 * velocity
+    let solo_depth = 0.004 + 0.008 * pressure
+    let range = if section { 1.67 } else { 1.0 }
+    let air = body_mode(n.rate, 96.0 * range, 7.3, 0.45)
+    let back = body_mode(n.rate, 168.0 * range, 8.8, 0.47)
+    let plate = body_mode(n.rate, 211.0 * range, 6.8, 0.38)
+    let bridge = body_mode(n.rate, 460.0 * range, 4.9, 0.35)
+    let top = body_mode(n.rate, 725.0 * range, 3.6, 0.48)
+    let presence = body_mode(n.rate, 1160.0 * range, 3.2, 0.43)
+    let edge = body_mode(n.rate, if section { 2930.0 } else { 2210.0 }, 2.8, 0.21 + 0.64 * pressure)
+    let ribs = body_mode(n.rate, 337.0, 8.7, 0.43)
+    let belly = body_mode(n.rate, 571.0, 6.2, 0.34)
+    let neck = body_mode(n.rate, 1422.0, 4.8, 0.25)
+    let hair = body_mode(n.rate, 3650.0, 3.9, 0.28)
+    let tilt = 1.0 - falloff(1.0 / (std.f64.TAU * (1300.0 + 6200.0 * pressure * pressure)), n.rate)
+    let slide_coef = falloff(if section { 0.028 } else { grip }, n.rate)
+    let grain_coef = 1.0 - falloff(0.00146, n.rate)
+    let flutter_coef = 1.0 - falloff(0.008, n.rate)
+    let grain_raw: f64 = 0.0
+    let flutter: f64 = 0.0
+    let overtone: f64 = 0.49
+    let slide: f64 = 1.0
+    let hand = touch * 0.48
+    let lfo = 0.23 + touch * 0.47
+    let phase: f64 = 0.11
+    let left: f64 = 0.28
+    let right: f64 = 0.84
+    let slow: f64 = 0.095
+    let fast: f64 = 0.62
+    let tone: f64 = 0.0
+    let prev: f64 = 0.0
+    let older: f64 = 0.0
+    let rosin: f64 = 0.0
+    for i in 0u64..out.len() {
+        let t = i.to_f64() * dt
+        let random = white(mut state)
+        let drift = wave(hand)
+        let vibrato = wave(lfo)
+        let depth = onset(std.f64.max(0.0, t - 0.064), 0.24)
+        let amplitude = 0.85 + 0.13 * wave(0.5 * std.f64.min(t / arc, 1.0))
+        let finger = (solo_depth + drift * 0.0018) * vibrato * depth
+        let slide_in = (0.013 + 0.011 * (1.0 - velocity)) * slide
+        let jitter = random * (0.002 + 0.018 * slide)
+        let step = delta * (1.0 + finger + jitter - slide_in + 0.0014 * drift)
+        let pressure_arc: f64 = 1.0
+        if !section {
+            grain_raw += grain_coef * (random - grain_raw)
+            flutter += flutter_coef * (random - flutter)
+            pressure_arc = 0.87 + 0.16 * wave(0.8 * t / arc - 0.1) + 0.064 * drift + 0.77 * flutter
+            let instability = grain_raw * (0.039 + 0.68 * slide) + 0.081 * flutter
+            let bend = 0.002 * drift + finger * (1.06 + 0.27 * drift)
+            step = std.f64.min(0.45, delta * (1.0 + bend + instability - slide * (0.01 + 0.021 * touch)))
+        }
+        // A rounded saw approximates Helmholtz bridge force. Three
+        // independently moving players supply the section's beating.
+        let fundamental = wave(phase)
+        let source = saw(phase, step) - 0.19 * fundamental
+        if section {
+            let d1 = delta * (0.9952 + 0.0062 * wave(slow) * depth)
+            let d2 = delta * (1.0054 + 0.0053 * wave(fast) * depth)
+            source = 0.46 * source + 0.37 * saw(left, d1) + 0.38 * saw(right, d2)
+            left = wrap_cycle(left + d1)
+            right = wrap_cycle(right + d2)
+            slow = wrap_cycle(slow + (4.81 + 0.17 * drift) * dt)
+            fast = wrap_cycle(fast + (5.82 - 0.31 * drift) * dt)
+        } else {
+            // The reflected Helmholtz corner follows the main slip. Varying
+            // its spacing changes harmonic balance without retuning the note.
+            let gap = 0.065 - 0.026 * pressure + 0.009 * drift + 0.058 * flutter + 0.012 * grain_raw
+            let reflected = saw(wrap_cycle(phase + gap), step)
+            let slip = std.f64.min(0.45, step * (1.21 + 0.42 * slide + 0.4 * grain_raw))
+            let stray = saw(overtone, slip)
+            source = 0.95 * saw(phase, step) - (0.50 + 0.15 * drift) * reflected - 0.09 * fundamental
+            source = source * (1.0 - 0.65 * slide) + stray * slide * 0.46
+            overtone = wrap_cycle(overtone + slip)
+        }
+        rosin += tilt * (random - rosin)
+        let grain = (0.007 + 0.012 * pressure + 0.20 * slide) * rosin
+        if !section {
+            let brush = (0.091 + 0.095 * pressure + 0.58 * slide) * (rosin - grain_raw)
+            grain = brush * (1.0 + 0.42 * fundamental) + 0.08 * grain_raw
+        }
+        tone += tilt * (source + grain - tone)
+        let x = tone - older
+        older = prev
+        prev = tone
+        let wood = body_response(mut air, x) + body_response(mut back, x) + body_response(mut plate, x)
+        let body = body_response(mut bridge, x) + body_response(mut top, x) + body_response(mut presence, x)
+        let brilliance = body_response(mut edge, x)
+        let sample = 0.29 * tone + wood + body + brilliance
+        if !section {
+            // Emphasise wood and bridge radiation above the lowest modes.
+            sample = 0.19 * tone + 0.84 * wood + 0.46 * body + body_response(mut ribs, x)
+                + body_response(mut belly, x) + body_response(mut neck, x)
+                + brilliance * (0.76 + 0.29 * pressure_arc) + body_response(mut hair, x) + grain * 0.14
+        }
+        let expression = pressure_arc * amplitude * (1.0 + 0.038 * drift - 0.026 * vibrato * depth)
+        let stroke = onset(t, start)
+        let y = 1.34 * sample * expression * stroke
+        if !section {
+            // Friction and a stalled corner sound before a full bow stroke.
+            // Soft saturation bounds simultaneous contact peaks.
+            let rough = onset(t, std.f64.max(0.009, n.attack * 0.59))
+            let contact = (1.0 - stroke) * rough * (0.34 * grain + 0.34 * sample)
+            y = 2.04 * sample * expression * stroke + contact
+            y = y / std.f64.sqrt(1.0 + 0.42 * y * y)
+        }
+        out[i] = (y * fade(t, length, release)).to_f32()
+        phase = wrap_cycle(phase + step)
+        hand = wrap_cycle(hand + 0.86 * dt)
+        lfo = wrap_cycle(lfo + (speed + drift * 0.29) * dt)
+        slide *= slide_coef
+    }
+}

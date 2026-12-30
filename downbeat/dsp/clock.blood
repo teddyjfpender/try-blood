@@ -1,0 +1,148 @@
+namespace downbeat
+
+// The host schedules in AudioContext time. All pattern math is relative to
+// a sixteenth, with pairs of swung steps occupying exactly an eighth note.
+priv fn offset(tick: i32, swing: f64) -> f64 {
+    if tick % 2 == 0 { 0.0 } else { swing * 0.5 }
+}
+
+@export("db_clock")
+pub fn clock(tick: i32, bpm: f64, swing: f64, shift: f64, division: i32, index: i32) -> f64 {
+    let late = offset(tick, swing)
+    let width = 1.0 + swing * 0.5 - late * 2.0
+    let substep = index.to_f64() / std.num.max(1, division).to_f64()
+    (tick.to_f64() + late + shift + substep * width) * (15.0 / bpm)
+}
+
+// Counter-based chance makes offline rendering, looping and seeking
+// independent of order, muted lanes and previous calls to the engine.
+@overflow(wrap)
+priv fn hash(key: u32) -> u32 {
+    let x = key
+    x = (x ^ (x >> 16)) * 0x7feb352du32
+    x = (x ^ (x >> 15)) * 0x846ca68bu32
+    x ^ (x >> 16)
+}
+
+@export("db_hit")
+pub fn hit(seed: u32, tick: u32, lane: u32, scene: u32, chance: f64) -> i32 {
+    let roll = hash(seed ^ hash(tick) ^ hash(1 + scene * 8 + lane))
+    if roll.to_f64() < chance * 4294967296.0 { 1 } else { 0 }
+}
+
+priv fn modulo(x: i32, n: i32) -> i32 {
+    let r = x % n
+    if r < 0 { n + r } else { r }
+}
+
+@export("db_pulse")
+pub fn pulse(length: i32, hits: i32, rotation: i32, index: i32) -> i32 {
+    rhythm(length, hits, rotation, index)
+}
+
+priv fn rhythm(length: i32, hits: i32, rotation: i32, index: i32) -> i32 {
+    if length < 1 || length > 64 || hits < 1 { return 0 }
+    let pos = modulo(index % length - rotation % length, length)
+    if hits >= length || (pos * hits) % length < hits { 1 } else { 0 }
+}
+
+@export("db_note")
+pub fn note(root: i32, scale: i32, degree: i32, octave: i32) -> i32 {
+    scaled_pitch(root, scale, degree, octave)
+}
+
+priv fn scaled_pitch(root: i32, scale: i32, degree: i32, octave: i32) -> i32 {
+    let steps = match scale {
+        3 => 5,
+        4 => 12,
+        _ => 7,
+    }
+    let n = std.num.clamp(degree, -256, 256)
+    let i = modulo(n, steps)
+    let j = i.to_u64()
+    let interval = match scale {
+        0 => [0i32, 2, 3, 5, 7, 8, 10][j],
+        1 => [0i32, 2, 4, 5, 7, 9, 11][j],
+        2 => [0i32, 2, 3, 5, 7, 9, 10][j],
+        3 => [0i32, 3, 5, 7, 10][j],
+        _ => i,
+    }
+    let register = std.num.clamp(octave, -1, 9) + 1 + (n - i) / steps
+    std.num.clamp(12 * register + modulo(root, 12) + interval, 0, 127)
+}
+
+@export("db_pitch")
+pub fn pitch(midi: i32, shift: i32) -> i32 {
+    std.num.clamp(midi + std.num.clamp(shift, -127, 127), 0, 127)
+}
+
+// Encode the arrangement position as section * 1024 + local step. A
+// section spans at most 32 bars (512 steps). -1 marks the end of the song.
+@export("db_position")
+pub fn position(bars: [u8], tick: i32) -> i32 {
+    if tick < 0 { return -1 }
+    let remaining = tick
+    for i in 0u64..bars.len() {
+        let length = bars[i].to_i32() * 16
+        if remaining < length { return i.to_i32() * 1024 + remaining }
+        remaining -= length
+    }
+    -1
+}
+
+test "swing preserves bar edges and splits ratchets in swung time" {
+    assert clock(0, 120.0, 0.5, 0.0, 2, 1) == 0.078125
+    assert clock(1, 120.0, 0.5, 0.0, 1, 0) == 0.15625
+    assert clock(1, 120.0, 0.5, 0.0, 2, 1) == 0.203125
+    assert clock(16, 120.0, 0.5, 0.0, 1, 0) == 2.0
+}
+
+test "scale degrees wrap across negative octave boundaries" {
+    assert note(0, 0, -1, 4) == 58
+    assert note(0, 3, -5, 4) == 48
+    assert note(5, 2, 5, 3) == 62
+    assert note(0, 1, 7, 4) == 72
+    assert pitch(2, -7) == 0
+    assert pitch(120, 24) == 127
+}
+
+test "all rotated Euclidean patterns have exactly the requested density" {
+    for n in 1i32..=64 {
+        for k in 0i32..=n {
+            for r in -2i32..3 {
+                let count = 0i32
+                for i in 0i32..n { count += pulse(n, k, r, i) }
+                assert count == k
+            }
+        }
+    }
+}
+
+test "chance endpoints and section boundaries" {
+    let bars = [2u8, 1, 4]
+    assert position(bars, 31) == 31
+    assert position(bars, 32) == 1024
+    assert position(bars, 48) == 2048
+    assert position(bars, 112) == -1
+    for i in 0u32..4096 {
+        assert hit(33, i, 2, 4, 0.0) == 0
+        assert hit(33, i, 2, 4, 1.0) == 1
+    }
+}
+
+// A stage envelope reaches its endpoint on the last tick of the section.
+// Both live seeking and offline rendering can evaluate any step directly.
+@export("db_ramp")
+pub fn ramp(start: f64, end: f64, local: i32, length: i32) -> f64 {
+    if local <= 0 || length <= 1 { return start }
+    if local >= length - 1 { return end }
+    let fraction = local.to_f64() / (length - 1).to_f64()
+    start + (end - start) * fraction
+}
+
+test "envelopes are defined at both ends and seek without state" {
+    assert ramp(0.1, 0.7, 0, 16) == 0.1
+    assert ramp(0.1, 0.7, 15, 16) == 0.7
+    assert ramp(-1.0, 1.0, 16, 33) == 0.0
+    assert ramp(1.0, 0.0, 4, 17) == 0.75
+}

@@ -1,0 +1,27 @@
+namespace downbeat
+
+test "FFT places a sine in its logarithmic band and rejects silence" {
+    let data = Vec.filled<f32>(8192, 0.0)
+    let bands = Vec.filled<f32>(48, 0.0)
+    spectrum(mut data.slice_mut(0, 8192), mut bands.slice_mut(0, 48), 48000.0)
+    for level in bands { assert level == 0.0 }
+    for i in 0u64..4096 {
+        data[i] = (0.5 * wave(i.to_f64() * 440.0 / 48000.0)).to_f32()
+    }
+    spectrum(mut data.slice_mut(0, 8192), mut bands.slice_mut(0, 48), 48000.0)
+    assert bands[19] > 0.88
+    assert bands[19] < 0.93
+    assert bands[30] < 0.01
+}
+
+test "onset estimator handles silence and steady transients" {
+    let pcm = Vec.filled<f32>(32000, 0.0)
+    let scores = Vec.filled<f32>(1024, 0.0)
+    tempo(mut pcm.slice_mut(0, 32000), mut scores.slice_mut(0, 1024), 8000.0)
+    assert scores[0] == 0.0
+    assert scores[1] == 0.0
+    for i in 0u64..8 { pcm[i * 4000] = 0.8 }
+    tempo(mut pcm.slice_mut(0, 32000), mut scores.slice_mut(0, 1024), 8000.0)
+    assert scores[0] == 120.0
+    assert scores[1] > 0.8
+}

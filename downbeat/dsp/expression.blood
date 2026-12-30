@@ -1,0 +1,102 @@
+namespace downbeat
+
+// Tempo is linear in musical position, measured in sixteenths. The beat
+// clock must integrate its reciprocal. Using the average BPM would make a
+// crescendo spanning several bars drift audibly against the exported take.
+@export("db_bpm")
+pub fn bpm(a: f64, b: f64, span: f64, x: f64) -> f64 {
+    if x <= 0.0 || span <= 0.0 { return a }
+    if x >= span { return b }
+    a + (b - a) * (x / span)
+}
+
+// One section only. The host composes these maps and extends the last
+// tempo across note releases. For z = (B(x)-a)/a, integrate via
+// 15*x/a * log(1+z)/z. The half-angle identity below avoids subtracting
+// nearly equal values for a very shallow ramp. For 40..220 BPM |v|<.403,
+// so the omitted odd-series tail after 22 terms is smaller than 1e-18.
+@export("db_seconds")
+pub fn seconds(a: f64, b: f64, span: f64, x: f64) -> f64 {
+    if a <= 0.0 || b <= 0.0 || span <= 0.0 || x <= 0.0 { return 0.0 }
+    let local = std.f64.min(x, span)
+    if a == b { return local * (15.0 / a) }
+    let z = ((b - a) / a) * (local / span)
+    let plus = 1.0 + std.f64.sqrt(1.0 + z)
+    let factor = 1.0 / (plus * plus)
+    let v = z * factor
+    let term: f64 = 1.0
+    let sum: f64 = 1.0
+    for i in 1i32..22 {
+        term *= v * v
+        sum += term / (2 * i + 1).to_f64()
+    }
+    local * (15.0 / a) * (4.0 * factor) * sum
+}
+
+// Invert the integrated clock without a per-note root search. The ratio
+// (exp(z)-1)/z is regular at zero. |z| <= ln(220/40) for in-section times.
+@export("db_grid")
+pub fn grid(a: f64, b: f64, span: f64, elapsed: f64) -> f64 {
+    if a <= 0.0 || b <= 0.0 || span <= 0.0 || elapsed <= 0.0 { return 0.0 }
+    let z = elapsed * (b - a) / (15.0 * span)
+    if std.f64.abs(z) > 1.71 { return span }
+    let ratio: f64 = 1.0
+    if a != b {
+        for j in 0i32..23 { ratio = 1.0 + ratio * z / (24 - j).to_f64() }
+    }
+    std.f64.clamp(elapsed * (a / 15.0) * ratio, 0.0, span)
+}
+
+// One offset per gesture. A chord and all subdivisions within a retrigger
+// stay together. Components shared across players make a phrase breathe,
+// with a smaller deviation for each player. The downbeat stays anchored.
+// No advancing PRNG state, so restarting or seeking plays the same take.
+@overflow(wrap)
+priv fn nuance(seed: u32, tick: u32, lane: u32) -> f64 {
+    let key = seed ^ ((tick + 1) * 0x9e3779b9u32) ^ ((lane + 1) * 0x27d4eb2du32)
+    key = (key ^ (key >> 16)) * 0x85ebca6bu32
+    key = (key ^ (key >> 13)) * 0xc2b2ae35u32
+    (key ^ (key >> 16)).to_f64() / 2147483648.0 - 1.0
+}
+
+@export("db_feel")
+pub fn feel(seed: u32, tick: u32, lane: u32, amount: f64) -> f64 {
+    if amount <= 0.0 || tick % 16 == 0 { return 0.0 }
+    let common = nuance(seed, tick / 4, 16)
+    let detail = nuance(seed, tick, lane)
+    let scale = if tick % 4 == 0 { 0.5 } else { 1.0 }
+    std.f64.min(amount, 1.0) * scale * (common * 0.009 + detail * 0.006)
+}
+
+@export("db_touch")
+pub fn touch(seed: u32, tick: u32, lane: u32, amount: f64, velocity: f64) -> f64 {
+    if amount <= 0.0 { return velocity }
+    let accent = if tick % 4 == 0 { 0.04 } else { -0.02 }
+    let change = accent + 0.06 * nuance(seed ^ 0xd14b33e7u32, tick, lane)
+    std.f64.clamp(velocity * (1.0 + std.f64.min(amount, 1.0) * change), 0.0, 1.0)
+}
+
+test "integrated tempo has exact constant limit and logarithmic duration" {
+    assert seconds(120.0, 120.0, 32.0, 16.0) == 2.0
+    assert bpm(60.0, 120.0, 16.0, 8.0) == 90.0
+    assert std.f64.abs(seconds(60.0, 120.0, 16.0, 16.0) - 2.772588722239781) < 1e-13
+    assert std.f64.abs(seconds(120.0, 60.0, 16.0, 16.0) - 2.772588722239781) < 1e-13
+    for i in 0i32..=4096 {
+        let x = i.to_f64() / 8.0
+        let rise = seconds(40.0, 220.0, 512.0, x)
+        let fall = seconds(220.0, 40.0, 512.0, x)
+        assert std.f64.abs(grid(40.0, 220.0, 512.0, rise) - x) < 1e-10
+        assert std.f64.abs(grid(220.0, 40.0, 512.0, fall) - x) < 1e-10
+    }
+}
+
+test "gesture offsets and attack weights are bounded and bypass cleanly" {
+    for i in 0u32..4096 {
+        let lane = i % 8
+        assert feel(238, i, lane, 0.0) == 0.0
+        assert touch(128, i, lane, 0.0, 0.8) == 0.8
+        assert std.f64.abs(feel(238, i, lane, 1.0)) <= 0.015
+        assert touch(128, i, lane, 1.0, 1.0) <= 1.0
+        if i % 16 == 0 { assert feel(238, i, lane, 1.0) == 0.0 }
+    }
+}

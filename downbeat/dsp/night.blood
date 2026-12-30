@@ -1,0 +1,108 @@
+namespace downbeat
+
+// Separate the beater, short descending transient, pitched body and low
+// reflection. Sustain the root under the reflection to avoid an unpitched
+// wash masking the bass. This is one mono hit before the mixer's sidechain.
+priv fn rumble_kick(mut out: [f32], n: Note, velocity: f64) {
+    let dt = 1.0 / n.rate
+    let length = (out.len() - 1).to_f64() * dt
+    let release = std.f64.min(0.071, length * 0.28)
+    let start = std.f64.max(0.00021, n.attack)
+    let tone = 0.63 * n.tone + 0.37 * velocity
+    let root = 0.8 * n.hz
+    let speed = root * dt
+    let snap_coef = falloff(0.00126, n.rate)
+    let dive_coef = falloff(0.0147 - 0.004 * tone, n.rate)
+    let body_coef = falloff(n.decay * 0.194, n.rate)
+    let wash_coef = falloff(n.decay * 0.63, n.rate)
+    let click_coef = 1.0 - falloff(1.0 / (std.f64.TAU * (2000.0 + 6200.0 * tone)), n.rate)
+    let state = n.seed
+    let snap: f64 = 1.0
+    let dive: f64 = 1.0
+    let body: f64 = 1.0
+    let wash: f64 = 1.0
+    let phase: f64 = 0.0
+    let rattle: f64 = 0.0
+    let air: f64 = 0.0
+    let low = body_mode(n.rate, root * 1.07, 6.1, 1.0)
+    let wall = body_mode(n.rate, root * 2.12, 4.0, 0.59)
+    let behind = body_mode(n.rate, root * 3.83, 3.3, 0.41)
+    let prev: f64 = 0.0
+    let older: f64 = 0.0
+    for i in 0u64..out.len() {
+        let t = i.to_f64() * dt
+        let hiss = white(mut state)
+        air += click_coef * (hiss - air)
+        let transient = (1.4 + 2.0 * tone) * dive + (13.0 + 28.0 * tone) * snap
+        phase = wrap_cycle(phase + std.f64.min(0.4, speed * (1.0 + transient)))
+        rattle = wrap_cycle(rattle + std.f64.min(0.37, speed * (5.4 + 2.0 * dive)))
+        let thud = wave(phase)
+        let click = (air * 0.72 + wave(rattle) * 0.41) * snap * (0.72 + tone)
+        let punch = thud - 0.19 * body * wave(phase * 2.0 + 0.11) + click
+        let main = clip_wave(punch * (1.3 + tone * 1.6 + dive)) * 1.26 * body
+        let bounce = 0.42 * thud + 0.35 * wave(phase * 2.0 + 0.16) + 0.71 * hiss
+        let x = bounce - older
+        older = prev
+        prev = bounce
+        let diffuse = body_response(mut low, x) + body_response(mut wall, x) + body_response(mut behind, x)
+        let swell = onset(std.f64.max(0.0, t - 0.06), 0.14)
+        let tail = clip_wave((0.27 * thud + diffuse) * (1.8 + 1.6 * tone)) * 0.67 * swell * wash
+        out[i] = ((main + tail) * onset(t, start) * fade(t, length, release)).to_f32()
+        snap *= snap_coef
+        dive *= dive_coef
+        if t >= n.attack {
+            body *= body_coef
+            wash *= wash_coef
+        }
+    }
+}
+
+// Seven phase-offset saws. Keep the centre oscillator at concert pitch
+// while asymmetric pairs drift around it. Roll off the top of the initial
+// transient as the note settles. All discontinuities are BLEP corrected.
+priv fn unison_stack(mut out: [f32], n: Note, velocity: f64) {
+    let dt = 1.0 / n.rate
+    let length = (out.len() - 1).to_f64() * dt
+    let release = std.f64.max(dt, length - n.gate)
+    let start = std.f64.max(0.0012, n.attack)
+    let delta = n.hz * dt
+    let state = n.seed
+    let drift = (0.0028 + n.tone * 0.011) * delta
+    let d1 = delta - drift
+    let d2 = delta - 0.54 * drift
+    let d3 = delta - 0.19 * drift
+    let d4 = delta + 0.18 * drift
+    let d5 = delta + 0.48 * drift
+    let d6 = delta + 1.07 * drift
+    let p0: f64 = 0.0
+    let p1 = 0.50 + 0.44 * white(mut state)
+    let p2 = 0.50 + 0.44 * white(mut state)
+    let p3 = 0.50 + 0.44 * white(mut state)
+    let p4 = 0.50 + 0.44 * white(mut state)
+    let p5 = 0.50 + 0.44 * white(mut state)
+    let p6 = 0.50 + 0.44 * white(mut state)
+    let body: f64 = 1.0
+    let body_coef = falloff(n.decay * 0.28, n.rate)
+    let base = 1.0 - falloff(1.0 / (std.f64.TAU * (800.0 + 5900.0 * n.tone * n.tone + n.hz)), n.rate)
+    let filter: f64 = 0.0
+    let color: f64 = 0.0
+    for i in 0u64..out.len() {
+        let t = i.to_f64() * dt
+        let sides = saw(p1, d1) + saw(p2, d2) + saw(p3, d3) + saw(p4, d4) + saw(p5, d5) + saw(p6, d6)
+        let center = 0.49 * saw(p0, delta) - 0.11 * wave(p0)
+        let bright = base + (1.0 - base) * velocity * 0.74 * body
+        filter += bright * (center + sides * 0.228 - filter)
+        color += bright * (filter - color)
+        let sample = 1.19 * clip_wave(1.5 * color)
+        let env = onset(t, start) * fade(t, length, release) * (0.67 + 0.33 * body)
+        out[i] = (sample * env).to_f32()
+        if t >= n.attack { body *= body_coef }
+        p0 = wrap_cycle(p0 + delta)
+        p1 = wrap_cycle(p1 + d1)
+        p2 = wrap_cycle(p2 + d2)
+        p3 = wrap_cycle(p3 + d3)
+        p4 = wrap_cycle(p4 + d4)
+        p5 = wrap_cycle(p5 + d5)
+        p6 = wrap_cycle(p6 + d6)
+    }
+}

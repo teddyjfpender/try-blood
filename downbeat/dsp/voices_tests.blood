@@ -1,0 +1,28 @@
+namespace downbeat
+
+test "instrument envelopes, finite output and deterministic retrigger" {
+    let a = Vec.filled<f32>(4096, 0.0)
+    let b = Vec.filled<f32>(4096, 0.0)
+    for id in 0u32..23 {
+        voice(mut a.slice_mut(0, 4096), id, 110.0, 44100.0, 0.0, 0.12, 0.8, 0.06, 17)
+        voice(mut b.slice_mut(0, 4096), id, 110.0, 44100.0, 0.0, 0.12, 0.8, 0.06, 17)
+        assert a[0] == 0.0
+        assert a[4095] == 0.0
+        let power: f32 = 0.0
+        for i in 0u64..4096 {
+            assert a[i] == b[i]
+            assert std.f32.abs(a[i]) < 3.0
+            power += a[i] * a[i]
+        }
+        assert power > 0.1
+    }
+}
+
+test "room has a dry pre-delay and decorrelated tails" {
+    let a = Vec.filled<f32>(2048, 0.0)
+    let b = Vec.filled<f32>(2048, 0.0)
+    room(mut a.slice_mut(0, 2048), 44100.0, 31)
+    room(mut b.slice_mut(0, 2048), 44100.0, 121)
+    for i in 0u64..740 { assert a[i] == 0.0 }
+    assert a[1200] != b[1200]
+}

@@ -1,0 +1,174 @@
+namespace downbeat
+
+// Four ordered parts with an explicit tessitura. Pitch-class membership is
+// independent of register. Each MIDI pitch occupies seven bits, bass first.
+priv fn pc_flag(n: i32) -> i32 {
+    [1i32, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048][(n % 12).to_u64()]
+}
+
+priv fn motion_cost(current: i32, previous: i32) -> i32 {
+    let step = current - previous
+    step * step
+}
+
+priv fn gap_cost(lower: i32, upper: i32) -> i32 {
+    let gap = upper - lower
+    let width = if lower < 49 { 6 } else if lower < 57 { 3 } else { 2 }
+    if gap < width { return 7 * motion_cost(gap, width) }
+    if gap > 9 { return 2 * motion_cost(gap, 9) }
+    0
+}
+
+// Exact minimum of the local objective, including inversions and octave
+// displacements. Four distinct pitch classes and no voice crossings. Returning
+// zero signals that the chord cannot be realized in the requested register.
+@export("db_lead")
+pub fn lead_parts(mask: i32, previous: i32, low: i32, high: i32, centre: i32) -> i32 {
+    if mask <= 0 || mask > 4095 || previous < 0 || previous > 268435455 { return 0 }
+    if low < 0 || high > 127 || high <= low || centre < 0 || centre > 127 { return 0 }
+    let count = 0i32
+    for i in 0i32..12 {
+        if (mask & pc_flag(i)) != 0 { count += 1 }
+    }
+    if count != 4 { return 0 }
+    let best = 2147483647i32
+    let result = 0i32
+    for a in low..=high {
+        if (mask & pc_flag(a)) == 0 { continue }
+        let three = mask - pc_flag(a)
+        for b in (a + 1)..=high {
+            if (three & pc_flag(b)) == 0 { continue }
+            let two = three - pc_flag(b)
+            for c in (b + 1)..=high {
+                if (two & pc_flag(c)) == 0 { continue }
+                let one = two - pc_flag(c)
+                for d in (c + 1)..=high {
+                    if one != pc_flag(d) { continue }
+                    let distance = if previous == 0 { 0 } else {
+                        motion_cost(a, previous % 128) + motion_cost(b, previous / 128 % 128)
+                        + motion_cost(c, previous / 16384 % 128) + motion_cost(d, previous / 2097152)
+                    }
+                    let register = motion_cost(a + b + c + d, 4 * centre)
+                    let spacing = gap_cost(a, b) + gap_cost(b, c) + gap_cost(c, d)
+                    let score = distance * 6 + register / 8 + spacing + motion_cost(d - a, 12)
+                    if score < best {
+                        best = score
+                        result = a + 128 * (b + 128 * (c + 128 * d))
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+// A cubic swell has zero slope at the phrase boundaries and the apex.
+// Timing is a separate signed displacement, shared by the ensemble, so
+// editing the dynamic peak need not introduce an independent timing error.
+@export("db_bloom")
+pub fn phrase_swell(tick: i32, apex: i32, length: i32) -> f64 {
+    if tick <= 0 || tick >= length || apex < 1 || apex >= length { return 0.0 }
+    let p = if tick < apex {
+        tick.to_f64() / apex.to_f64()
+    } else {
+        (length - tick).to_f64() / (length - apex).to_f64()
+    }
+    p * p * (3.0 - 2.0 * p)
+}
+
+@export("db_breath")
+pub fn phrase_breath(tick: i32, length: i32) -> f64 {
+    if tick <= 0 || tick >= length { return 0.0 }
+    let p = tick.to_f64() / length.to_f64()
+    10.0 * p * (1.0 - p) * (2.0 * p - 1.0)
+}
+
+test "voicing preserves pitch classes and minimizes ordered motion" {
+    // C E G B in a one-octave box has exactly one possible voicing.
+    let home = 60 + 128 * (64 + 128 * (67 + 128 * 71))
+    assert lead_parts(2193, 0, 60, 71, 66) == home
+    assert lead_parts(2193, home, 47, 82, 66) == home
+    // C E G A preserves three pitches and moves B down two semitones.
+    assert lead_parts(657, home, 51, 81, 65) == home - 2 * 2097152
+    assert lead_parts(657, 0, 60, 66, 65) == 0
+    assert lead_parts(145, home, 20, 80, 60) == 0
+    assert lead_parts(4095, 0, 0, 127, 60) == 0
+}
+
+test "expression returns to the grid and stays inside the phrase" {
+    assert phrase_breath(16, 64) < 0.0
+    assert phrase_breath(48, 64) > 0.0
+    assert phrase_breath(64, 64) == 0.0
+    assert phrase_swell(42, 42, 64) == 1.0
+    for t in 0i32..=64 {
+        let y = phrase_swell(t, 42, 64)
+        assert y >= 0.0 && y <= 1.0
+        assert std.f64.abs(phrase_breath(t, 64)) < 1.0
+    }
+}
+
+// A glottal oscillator drives three parallel state-variable resonators.
+// Tone moves their centres from a rounded OO through AH to an open EH.
+// Unlike pitching a recorded syllable, the formants stay in the same region
+// as the singer changes note. The aspiration and vibrato enter separately.
+@derive(Copy)
+priv struct Formant {
+    g: f64
+    k: f64
+    scale: f64
+    low: f64
+    mid: f64
+}
+
+priv fn resonator(centre: f64, bandwidth: f64, rate: f64) -> Formant {
+    let f = std.f64.min(centre, 0.38 * rate)
+    let phase = f * 0.5 / rate
+    let g = wave(phase) / wave(phase + 0.25)
+    let k = bandwidth / f
+    let scale = 1.0 / (1.0 + g * (g + k))
+    Formant { g, k, scale, low: 0.0, mid: 0.0 }
+}
+
+priv fn vocal_band(mut filter: Formant, x: f64) -> f64 {
+    let band = (filter.mid + filter.g * (x - filter.low)) * filter.scale
+    let low = filter.low + filter.g * band
+    filter.mid = 2.0 * band - filter.mid
+    filter.low = 2.0 * low - filter.low
+    band * filter.k
+}
+
+priv fn formants(mut out: [f32], hz: f64, rate: f64, attack: f64, decay: f64,
+                 tone: f64, gate: f64, seed: u32, velocity: f64) {
+    let dt = 1.0 / rate
+    let length = (out.len() - 1).to_f64() * dt
+    let release = std.f64.max(dt, length - gate)
+    let dark = std.f64.min(1.0, tone * 2.0)
+    let bright = std.f64.max(0.0, tone * 2.0 - 1.0)
+    let f1 = resonator(345.0 + 401.0 * dark - 288.0 * bright, 124.0, rate)
+    let f2 = resonator(726.0 + 492.0 * dark + 1030.0 * bright, 156.0, rate)
+    let f3 = resonator(2530.0 + 327.0 * tone, 254.0, rate)
+    let rng = seed | 1
+    let start = std.f64.max(attack, 0.016)
+    let breath_fall = falloff(0.034 + 0.03 * decay, rate)
+    let speed = 5.1 + 0.39 * white(mut rng)
+    let breath: f64 = 1.0
+    let phase: f64 = 0.0
+    let partner: f64 = 0.28
+    for i in 0u64..out.len() {
+        let t = i.to_f64() * dt
+        let depth = onset(t, 0.30)
+        let wobble = wave(t * speed)
+        let step = hz * dt * (1.0 + 0.0058 * depth * wobble - 0.024 * breath)
+        let glottal = saw(phase, step) + 0.40 * saw(partner, step)
+        let hiss = white(mut rng) * (0.039 + 0.42 * breath)
+        let x = glottal + hiss
+        let body = vocal_band(mut f1, x) + 0.74 * vocal_band(mut f2, x)
+        let edge = (0.16 + velocity * 0.49) * vocal_band(mut f3, x)
+        let air = (body + edge) * 1.62 + 0.12 * wave(phase) + 0.075 * hiss
+        let env = onset(t, start) * fade(t, length, release) * (1.0 + 0.039 * wobble)
+        out[i] = (clip_wave(air) * 1.34 * env).to_f32()
+        phase = wrap_cycle(phase + step)
+        partner = wrap_cycle(partner + step * (1.0047 + depth * 0.002 * wave(t * 4.5)))
+        breath = breath * breath_fall
+    }
+}

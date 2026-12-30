@@ -1,0 +1,207 @@
+namespace downbeat
+
+// In-place radix-2 FFT. The input is a real waveform followed by scratch
+// for the imaginary component. Windowing reduces leakage between octaves.
+priv fn spectrum_fft(mut data: [f32], n: u64) {
+    for i in 0u64..n {
+        let hann = 0.5 - 0.5 * wave(0.25 + i.to_f64() / n.to_f64())
+        data[i] = data[i] * hann.to_f32()
+        data[n + i] = 0.0
+    }
+
+    let j = 0u64
+    for i in 1u64..n {
+        let bit = n / 2
+        while (j & bit) != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j ^ bit
+        if i < j {
+            let temp = data[i]
+            data[i] = data[j]
+            data[j] = temp
+        }
+    }
+
+    let width = 2u64
+    while width <= n {
+        let delta = 1.0 / width.to_f64()
+        let cosine = wave(0.25 + delta)
+        let sine = -wave(delta)
+        let base = 0u64
+        while base < n {
+            let real: f64 = 1.0
+            let imag: f64 = 0.0
+            for k in 0u64..(width / 2) {
+                let a = base + k
+                let b = a + width / 2
+                let re = (data[b].to_f64() * real - data[b + n].to_f64() * imag).to_f32()
+                let im = (data[b].to_f64() * imag + data[b + n].to_f64() * real).to_f32()
+                data[b] = data[a] - re
+                data[b + n] = data[a + n] - im
+                data[a] = data[a] + re
+                data[a + n] = data[a + n] + im
+                let next = real * cosine - imag * sine
+                imag = imag * cosine + real * sine
+                real = next
+            }
+            base += width
+        }
+        width *= 2
+    }
+}
+
+// Log-frequency bands, peak amplitude corrected for the Hann window.
+// Map -72 to 0 dBFS into the visual meter's 0–1 range.
+@export("db_spectrum")
+pub fn spectrum(mut data: [f32], mut bands: [f32], rate: f64) {
+    let n = data.len() / 2
+    if n < 32 || (n & (n - 1)) != 0 || n > 32768 || bands.len() == 0 || rate < 8000.0 {
+        for x in mut bands { x = 0.0 }
+        return
+    }
+    spectrum_fft(mut data, n)
+    let highest = std.f64.min(16000.0, rate * 0.48)
+    let ratio = std.f64.exp2(std.f64.log2(highest / 40.0) / bands.len().to_f64())
+    let lower = 40.0 * n.to_f64() / rate
+    for band in mut bands {
+        let upper = lower * ratio
+        let from = std.num.max(1u64, (lower + 0.5).to_u64())
+        let to = std.num.max(from + 1, (upper + 0.5).to_u64())
+        let peak: f64 = 0.0
+        for j in from..to {
+            let re = data[j].to_f64()
+            let im = data[j + n].to_f64()
+            peak = std.f64.max(peak, re * re + im * im)
+        }
+        let amplitude = 4.0 * std.f64.sqrt(peak) / n.to_f64()
+        let db = 6.020599913 * std.f64.log2(std.f64.max(amplitude, 0.00001))
+        band = std.f64.clamp(1.0 + db / 72.0, 0.0, 1.0).to_f32()
+        lower = upper
+    }
+}
+
+// Reduce to a 200 Hz onset envelope in place. Weight bass transients and
+// ignore stationary energy. The fast follower suppresses the decay of a hit.
+priv fn detect_onsets(mut data: [f32], hop: u64, rate: f64) -> u64 {
+    let n = data.len() / hop
+    let alpha = 1.0 - falloff(1.0 / (std.f64.TAU * 175.0), rate)
+    let low: f64 = 0.0
+    let fast: f64 = 0.0
+    let slow: f64 = 0.0
+    let total: f64 = 0.0
+    let loudest: f64 = 0.0
+    let peak: f64 = 0.0
+    for i in 0u64..n {
+        let energy: f64 = 0.0
+        for j in 0u64..hop {
+            let x = data[i * hop + j].to_f64()
+            low = low + alpha * (x - low)
+            energy += x * x + 4.0 * low * low
+        }
+        let rms = std.f64.sqrt(energy / hop.to_f64())
+        let rise = std.f64.max(0.0, rms - 1.12 * fast)
+        data[i] = rise.to_f32()
+        fast = std.f64.max(rms, fast * 0.84)
+        slow = 0.85 * slow + 0.15 * rms
+        total += slow
+        loudest = std.f64.max(loudest, slow)
+        peak = std.f64.max(peak, rise)
+    }
+    if peak < 0.0001 || total > loudest * n.to_f64() * 0.92 { return 0 }
+    let count = 0u64
+    let next = 0u64
+    for i in 0u64..n {
+        if i >= next && data[i].to_f64() > peak * 0.13 {
+            count += 1
+            next = i + 20
+        }
+    }
+    // Smooth the frame-boundary ambiguity of an onset that straddles two
+    // analysis frames. Compress the envelope to keep quieter hats audible.
+    let prev: f32 = 0.0
+    for i in 0u64..(n - 1) {
+        let value = std.f32.sqrt(data[i])
+        data[i] = (prev + 2.0 * value + std.f32.sqrt(data[i + 1])) * 0.25
+        prev = value
+    }
+    data[n - 1] = prev * 0.25
+    count
+}
+
+priv fn correlation(samples: [f32], n: u64, lag: u64) -> f64 {
+    if lag >= n { return 0.0 }
+    let product: f64 = 0.0
+    let left: f64 = 0.0
+    let right: f64 = 0.0
+    for i in 0u64..(n - lag) {
+        let x = samples[i].to_f64()
+        let y = samples[i + lag].to_f64()
+        product += x * y
+        left += x * x
+        right += y * y
+    }
+    product / std.f64.max(1e-12, std.f64.sqrt(left * right))
+}
+
+priv fn at_lag(scores: [f32], lag: f64) -> f64 {
+    let i = lag.to_u64()
+    let a = scores[i].to_f64()
+    let b = scores[i + 1].to_f64()
+    a + (b - a) * (lag - i.to_f64())
+}
+
+// A meter estimate, not beat tracking. Score the fundamental and its next
+// three multiples. A mild preference near 125 BPM resolves octave ties. Host
+// supplies 1024 scratch floats and receives BPM, confidence in slots 0, 1.
+@export("db_tempo")
+pub fn tempo(mut samples: [f32], mut scores: [f32], rate: f64) {
+    if scores.len() < 1024 { return }
+    scores[0] = 0.0
+    scores[1] = 0.0
+    if rate < 8000.0 || rate > 384000.0 { return }
+    let hop = (rate / 200.0 + 0.5).to_u64()
+    let fps = rate / hop.to_f64()
+    let n = samples.len() / hop
+    if n < 240 || detect_onsets(mut samples, hop, rate) < 3 { return }
+    for lag in 17u64..820 {
+        scores[lag] = correlation(samples, n, lag).to_f32()
+    }
+    let best: f64 = 0.0
+    let bpm: f64 = 0.0
+    for i in 240u64..=800 {
+        let candidate = i.to_f64() * 0.25
+        let lag = 60.0 * fps / candidate
+        if lag * 2.3 > n.to_f64() { continue }
+        let score = 0.36 * at_lag(scores, lag) + 0.24 * at_lag(scores, lag * 2.0)
+        let norm: f64 = 0.60
+        if lag * 3.25 < n.to_f64() {
+            score += 0.10 * at_lag(scores, lag * 3.0)
+            norm += 0.10
+        }
+        if lag * 4.25 < n.to_f64() {
+            score += 0.30 * at_lag(scores, lag * 4.0)
+            norm += 0.30
+        }
+        let prior = std.f64.abs(candidate - 125.0) / 380.0
+        let twice = std.f64.max(0.0, at_lag(scores, lag * 0.5) - 0.65)
+        let triple = std.f64.max(0.0, at_lag(scores, lag / 3.0) - 0.65)
+        let weighted = (score / norm) * (1.0 - prior - 0.5 * twice - 0.4 * triple)
+        // A single bar has no second downbeat to correlate. In that case
+        // favour a precise four-beat fit when the transients support it.
+        if weighted > 0.15 {
+            let bars = samples.len().to_f64() * candidate / (240.0 * rate)
+            let fit = std.f64.max(0.0, 1.0 - std.f64.abs(bars - 1.0) * 100.0)
+            weighted += 0.28 * fit * std.f64.max(0.0, 1.0 - weighted)
+        }
+        if weighted > best {
+            best = weighted
+            bpm = candidate
+        }
+    }
+    if best >= 0.30 {
+        scores[0] = bpm.to_f32()
+        scores[1] = std.f64.min(1.0, best).to_f32()
+    }
+}

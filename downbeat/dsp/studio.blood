@@ -1,0 +1,235 @@
+namespace downbeat
+
+// Adapted from Bloodshot's audio_analysis_levels.blood, commit db32b92e0ad6.
+// Copyright (c) 2026 Anomaly, MIT. See ../BLOODSHOT-LICENSE.txt.
+// Compute the fast and slow power envelopes with different attack/release
+// times. The browser supplies planar L and R scratch buffers, never a live
+// AudioBuffer. Each output bin contains a peak and a transient score.
+@budget(max_heap_allocs: 0)
+priv fn envelope_pole(ms: f64, sr: f64) -> f64 {
+    if !(ms > 0.0) || !std.f64.is_finite(ms) { return 0.0 }
+    std.f64.exp2(-1442.6950408889634 / (ms * sr))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn follow_power(power: f64, last: f64, attack: f64, release: f64) -> f64 {
+    let coeff = if power > last { attack } else { release }
+    power + coeff * (last - power)
+}
+
+@export("db_contour")
+pub fn contour(pcm: [f32], mut bins: [f32], rate: f64) {
+    for x in mut bins { x = 0.0 }
+    let frames = pcm.len() / 2
+    let count = bins.len() / 2
+    if frames == 0 || count == 0 || !(rate >= 8000.0 && rate <= 384000.0) { return }
+    let snap = envelope_pole(1.5, rate)
+    let settle = envelope_pole(18.0, rate)
+    let slow = envelope_pole(35.0, rate)
+    let relax = envelope_pole(80.0, rate)
+    let front: f64 = 0.0
+    let bed: f64 = 0.0
+    for i in 0u64..count {
+        let start = frames * i / count
+        let end = frames * (i + 1) / count
+        let top: f64 = 0.0
+        let novelty: f64 = 0.0
+        for j in start..end {
+            let a = pcm[j].to_f64()
+            let b = pcm[frames + j].to_f64()
+            if !std.f64.is_finite(a) || !std.f64.is_finite(b) { continue }
+            let power = 0.5 * (a * a + b * b)
+            front = follow_power(power, front, snap, settle)
+            bed = follow_power(power, bed, slow, relax)
+            top = std.f64.max(top, std.f64.max(a.abs(), b.abs()))
+            novelty = std.f64.max(novelty, front - 1.25 * bed)
+        }
+        bins[2 * i] = top.to_f32()
+        bins[2 * i + 1] = std.f64.sqrt(novelty).to_f32()
+    }
+}
+
+// Invert around a pivot or translate by semitones, then project onto the
+// nearest allowed pitch class. Resolve ties in the direction of movement.
+@export("db_interval")
+pub fn editor_interval(midi: i32, delta: i32, pivot: i32, allowed: i32) -> i32 {
+    let pitch = std.num.clamp(midi,0,127)
+    let reflected = if pivot >= 0 { 2 * std.num.min(pivot,127) - pitch } else { pitch }
+    let target = std.num.clamp(reflected + std.num.clamp(delta,-127,127),0,127)
+    if (allowed & 4095) == 0 { return target }
+    let dir = if target < pitch { -1i32 } else { 1i32 }
+    for d in 0i32..12 {
+        let a = target + d * dir
+        let b = target - d * dir
+        if a >= 0 && a <= 127 && (allowed & pc_flag(a)) != 0 { return a }
+        if b >= 0 && b <= 127 && (allowed & pc_flag(b)) != 0 { return b }
+    }
+    target
+}
+
+test "editor inversion and projection preserve bounds and scale" {
+    assert editor_interval(67,0,60,0) == 53
+    assert editor_interval(60,1,-1,2741) == 62
+    assert editor_interval(64,-1,-1,2741) == 62
+    assert editor_interval(126,12,-1,1) == 120
+    assert editor_interval(0,-12,-1,2048) == 11
+}
+
+test "Bloodshot follower sees a transient on either side and ignores empty input" {
+    let pcm = Vec.filled<f32>(1600,0.0)
+    let out = Vec.filled<f32>(16,0.0)
+    pcm[1200] = -0.875
+    contour(pcm.slice(0,1600), mut out.slice_mut(0,16),8000.0)
+    assert out[8] == 0.875
+    assert out[9] > 0.1
+    assert out[0] == 0.0
+    contour(pcm.slice(0,0), mut out.slice_mut(0,16),8000.0)
+    for x in out { assert x == 0.0 }
+}
+
+// Speech cuts use the Bloodshot contour's peak and positive attack per bin.
+// This is an acoustic boundary finder, with no transcription or model file.
+// Prefix sums allow constant-time comparisons of 12 ms and 120 ms regions.
+@budget(max_heap_allocs: 0)
+priv fn speech_power(sums: [f64], start: u64, end: u64) -> f64 {
+    if start >= end { return 0.0 }
+    std.f64.max(0.0, sums[end] - sums[start]) / (end - start).to_f64()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn speech_span(n: u64, seconds: f64, ms: f64) -> u64 {
+    let bins = std.f64.min(n.to_f64() / 16.0, n.to_f64() * ms * 0.001 / seconds)
+    std.num.max(1u64, (bins + 0.5).to_u64())
+}
+
+// Rank both shoulders of sustained pauses. A short lead-in protects the
+// consonant at the front of a word. If a pause is brief, the same divider
+// serves the preceding word too. Don't spend extra pads in a long silence.
+@budget(max_heap_allocs: 0)
+priv fn speech_pauses(mut work: [f64], n: u64, seconds: f64, quiet: f64) {
+    let radius = speech_span(n, seconds, 4.0)
+    let minimum = speech_span(n, seconds, 55.0)
+    let pad = speech_span(n, seconds, 13.0)
+    let reach = speech_span(n, seconds, 70.0)
+    let long_gap = speech_span(n, seconds, 145.0)
+    let start = 0u64
+    let ranking = n + 1
+    for i in 0u64..=n {
+        let level = speech_power(work, i.saturating_sub(radius), std.num.min(n, i + radius))
+        if i < n && level < quiet { continue }
+        if i >= start + minimum {
+            let extra = std.f64.min(1.0, (i - start).to_f64() / (2.0 * long_gap.to_f64()))
+            let lead = std.num.min(pad, (i - start) / 3)
+            let voiced_before = speech_power(work, start.saturating_sub(reach), start) > quiet * 3.0
+            let voiced_after = speech_power(work, i, std.num.min(n, i + reach)) > quiet * 3.0
+            if voiced_after {
+                let priority = if voiced_before { 12.0 } else { 7.0 }
+                work[ranking + i - lead] = priority + extra
+            }
+            if voiced_before && (!voiced_after || i - start >= long_gap) {
+                work[ranking + start + lead] = 6.0 + extra
+            }
+        }
+        start = i + 1
+    }
+}
+
+// Exactly fifteen internal boundaries. The host supplies 2*(n+1) scratch
+// doubles for power sums and split scores. One bin is at least 1/4096 of
+// the clip, larger than the 0.0002 spacing of the editor's handles.
+@export("db_speech")
+@budget(max_heap_allocs: 0)
+pub fn speech_cuts(waveform: [f32], mut work: [f64], mut out: [f32], seconds: f64) {
+    if out.len() != 15 { return }
+    for i in 0u64..15 { out[i] = (i + 1).to_f32() / 16.0 }
+    let n = waveform.len() / 2
+    if n < 32 || n > 4096 || n * 2 != waveform.len() || work.len() < 2 * (n + 1)
+        || !(seconds > 0.0) || !std.f64.is_finite(seconds) { return }
+
+    work[0] = 0.0
+    for i in 0u64..n {
+        let peak = waveform[2*i].to_f64()
+        let attack = waveform[2*i+1].to_f64()
+        if !std.f64.is_finite(peak) || !std.f64.is_finite(attack) { return }
+        work[i+1] = work[i] + peak * peak + 0.5 * attack * attack
+    }
+    let mean = work[n] / n.to_f64()
+    if mean < 1.0e-14 { return }
+    let quiet = mean * 0.0064
+    let narrow = speech_span(n, seconds, 6.0)
+    let broad = speech_span(n, seconds, 60.0)
+    let ranking = n + 1
+    for i in 1u64..n {
+        let centre = speech_power(work, i.saturating_sub(narrow), std.num.min(n, i + narrow))
+        let before = speech_power(work, i.saturating_sub(broad), i)
+        let after = speech_power(work, i, std.num.min(n, i + broad))
+        let local = std.f64.min(before, after)
+        let middle = waveform[2*i+1].to_f64()
+        let attack = waveform[2*i-1].to_f64()
+        let seam = centre + middle * middle + attack * attack
+        // A low centre with energy on BOTH sides is a good syllable seam.
+        // A plosive or other attack across the divider is expensive.
+        let valley = local / (local + 10.0 * seam + 4.0 * quiet)
+        let voiced = (before + after) / (before + after + 6.0 * quiet)
+        work[ranking+i] = 0.003 + voiced * (0.16 + 3.0 * valley)
+    }
+    speech_pauses(mut work, n, seconds, quiet)
+
+    // Insert the best remaining seam. Spread residual cuts across voiced
+    // material instead of repeatedly chopping a single quiet consonant.
+    let gap = std.num.min(n / 32, speech_span(n, seconds, 56.0))
+    let stops: [u64; 17] = [0; 17]
+    stops[1] = n
+    for count in 1u64..16 {
+        let best: f64 = -1.0
+        let boundary = 0u64
+        let insert = 0u64
+        for j in 0u64..count {
+            let lo = stops[j]
+            let hi = stops[j+1]
+            if hi - lo < 2 * gap { continue }
+            for i in (lo + gap)..=(hi - gap) {
+                let distance = std.num.min(i - lo, hi - i).to_f64()
+                let space = std.f64.min(1.0, 16.0 * distance / n.to_f64())
+                let priority = work[ranking+i]
+                let score = if priority >= 6.0 { priority + space * 0.35 } else {
+                    priority * (0.12 + 0.88 * space) * (1.0 + distance / n.to_f64())
+                }
+                if score > best {
+                    best = score
+                    boundary = i
+                    insert = j + 1
+                }
+            }
+        }
+        if best < 0.0 { return }
+        let at = count + 1
+        while at > insert {
+            stops[at] = stops[at-1]
+            at -= 1
+        }
+        stops[insert] = boundary
+    }
+    for i in 0u64..15 { out[i] = stops[i+1].to_f32() / n.to_f32() }
+}
+
+test "speech cuts give consonants pre-roll, keep pad order and fall back cleanly" {
+    let bins = Vec.filled<f32>(3200, 0.0)
+    let work = Vec.filled<f64>(3202, 0.0)
+    let out = Vec.filled<f32>(15, 0.0)
+    speech_cuts(bins.view_of(), mut work.slice_mut(0,3202), mut out.slice_mut(0,15), 6.4)
+    for i in 0u64..15 { assert out[i] == (i + 1).to_f32() / 16.0 }
+    for i in 0u64..1600 {
+        let phase = i % 100
+        if phase >= 10 && phase < 58 { bins[2*i] = 0.4 }
+        if phase == 10 { bins[2*i+1] = 0.92 }
+    }
+    speech_cuts(bins.view_of(), mut work.slice_mut(0,3202), mut out.slice_mut(0,15), 6.4)
+    for i in 0u64..15 {
+        let lead = (i+1).to_f64() * 0.4 + 0.04 - out[i].to_f64() * 6.4
+        assert lead > 0.002 && lead < 0.04
+    }
+    // An undersized caller buffer must not permit an out-of-bounds write.
+    speech_cuts(bins.view_of(), mut work.slice_mut(0,3201), mut out.slice_mut(0,15), 6.4)
+    for i in 0u64..15 { assert out[i] == (i + 1).to_f32() / 16.0 }
+}

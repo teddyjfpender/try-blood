@@ -1,0 +1,110 @@
+namespace downbeat
+
+// Waveform-similarity overlap-add for fitting an imported loop to a bar
+// boundary without resampling the pitch. Planar mono or stereo. Both ears
+// always use the same search offset, including anti-phase material.
+@derive(Copy)
+priv struct Splice {
+    in_frames: u64
+    out_frames: u64
+    channels: u64
+    overlap: u64
+    out_at: u64
+    ideal: u64
+}
+
+priv fn similarity(src: [f32], dst: [f32], job: Splice, at: u64, stride: u64) -> f64 {
+    let dot = 0.0
+    let energy = 0.0
+    for c in 0u64..job.channels {
+        let a = at + c * job.in_frames
+        let b = job.out_at + c * job.out_frames
+        let j = 0u64
+        while j < job.overlap {
+            let x = src[a + j].to_f64()
+            let y = dst[b + j].to_f64()
+            dot += x * y
+            energy += x*x + y*y
+            j += stride
+        }
+    }
+    // Keep the timing target as the tie-breaker for silence and periodic
+    // material. Symmetric normalization penalizes mismatched amplitudes.
+    let distance = (at.to_f64() - job.ideal.to_f64()) / job.overlap.to_f64()
+    2.0 * dot / (energy + 1.0e-12) - distance * distance * 0.024
+}
+
+priv fn align(src: [f32], dst: [f32], job: Splice, count: u64) -> u64 {
+    let radius = job.overlap * 3 / 4
+    let lo = job.ideal.saturating_sub(radius)
+    let hi = std.num.min(job.in_frames - count, job.ideal + radius)
+    let skip = std.num.max(2u64, job.overlap / 120)
+    let best = job.ideal
+    let score = similarity(src, dst, job, best, 2 * skip)
+    let pos = lo
+    while pos <= hi {
+        let next = similarity(src, dst, job, pos, 2 * skip)
+        if next > score {
+            score = next
+            best = pos
+        }
+        pos += skip
+    }
+    let coarse = best
+    score = similarity(src, dst, job, best, 3)
+    for at in std.num.max(lo, coarse.saturating_sub(skip))..=std.num.min(hi, coarse + skip) {
+        let next = similarity(src, dst, job, at, 3)
+        if next > score {
+            score = next
+            best = at
+        }
+    }
+    best
+}
+
+@export("db_stretch")
+pub fn stretch(src: [f32], mut dst: [f32], channels: u32, rate: u32) -> i32 {
+    if channels < 1 || channels > 2 || rate < 8000 || rate > 192000 { return 0 }
+    let ch = channels.to_u64()
+    let n = src.len() / ch
+    let m = dst.len() / ch
+    let hop = rate.to_u64() / 50
+    if n*ch != src.len() || m*ch != dst.len() || n < hop*3 || m < hop*3 ||
+       n > 2*m || m > 2*n || n > 8000000 || m > 4000000 { return 0 }
+    if n == m {
+        for i in 0u64..src.len() { dst[i] = src[i] }
+        return 1
+    }
+    for c in 0u64..ch {
+        for i in 0u64..(2 * hop) { dst[c*m + i] = src[c*n + i] }
+    }
+    let to = hop
+    while to + hop < m {
+        let count = std.num.min(2*hop, m-to)
+        let ideal = std.num.min(n-count, (to * n + m/2) / m)
+        let job = Splice { in_frames:n, out_frames:m, channels:ch, overlap:hop, out_at:to, ideal }
+        let from = align(src, dst, job, count)
+        for c in 0u64..ch {
+            let x = from + c*n
+            let y = to + c*m
+            for j in 0u64..hop {
+                let a = j.to_f64() / hop.to_f64()
+                let w = (a*a * (3.0 - 2.0*a)).to_f32()
+                dst[y+j] = dst[y+j] * (1.0f32 - w) + src[x+j] * w
+            }
+            for j in hop..count { dst[y+j] = src[x+j] }
+        }
+        to += hop
+    }
+    1
+}
+
+test "time stretch refuses unsupported layouts and ratios and preserves DC" {
+    let src = Vec.filled(1600, 0.25f32)
+    let dst = Vec.filled(2400, 0.0f32)
+    assert stretch(src, mut dst, 1, 8000) == 1
+    for value in dst { assert std.f32.abs(value - 0.25) < 0.00001 }
+    assert stretch(src, mut dst, 3, 8000) == 0
+    let long = Vec.filled(4000, 0.0f32)
+    assert stretch(src, mut long, 1, 8000) == 0
+}
