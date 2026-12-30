@@ -43,6 +43,18 @@ Only connect a trusted local client. It can read and edit every project in the s
 
 The open project receives revision updates automatically. Open a new project or fork from Projects. If both sides edited the same revision, the studio saves the local changes as a separate mix. An agent receives a conflict with the current revision and should inspect the changes before trying again.
 
+## Run a complete agent session
+
+The [Night Ferry example](examples/night-ferry.mjs) is a small stdio client. Run it from the repository root with Node 22.13 or newer.
+
+```sh
+node downbeat/examples/night-ferry.mjs Night-Ferry.downbeat.json
+```
+
+It starts a temporary library and uses the MCP tools to create an empty project, preview and commit 44 clips in one batch, then check for silent bars. The example reads the saved project locally for export and removes the temporary library. Choose a fresh filename each time. It leaves your studio library and existing files untouched.
+
+Open **Projects → Import** in either edition, select the generated file and play **Arrange** to hear the full 44 bars. The rim part loops after 15 steps against a 16-step kick. Listen for the accent shifting each bar. Change its length to 16 to hear the difference. Edit the four degrees in the example to reharmonize the bass, pad, arpeggio and bell together.
+
 ## Tool reference
 
 All indices start at **zero**. Each bar has 16 sixteenth-note steps. Each project has eight tracks, eight scenes and one independent clip per track per scene. A clip can loop after any length from 1 to 64 steps.

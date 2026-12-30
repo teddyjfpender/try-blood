@@ -61,6 +61,8 @@ Try this request in a session with the Downbeat tools enabled.
 
 > Inspect Neon Hours and fork a mix. Propose a four-bar chord and bass change for the break, keeping both voices on matching degrees. Dry-run the edits together, then save the variation to the fork. Check the build for silent tracks, preview the section automation and summarize what changed.
 
+To try the complete workflow without configuring a client, run `node downbeat/examples/night-ferry.mjs` from the repository root. Import `Night-Ferry.downbeat.json` and press Play in **Arrange**. The [example](examples/night-ferry.mjs) uses MCP to write an original 44-bar project in a temporary library.
+
 The [MCP guide](AGENTS-API.md) covers setup for other clients, the tool reference, expected revisions, atomic editing and worked examples. An agent can preview note timing and routed activity and export MIDI. Audio rendering and hardware access stay with the browser.
 
 ## Build and check
