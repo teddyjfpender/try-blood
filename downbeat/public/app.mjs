@@ -1,3 +1,4 @@
+import {Writer} from './writer.mjs'
 import {Microphone} from './microphone.mjs'
 import {Library} from './library.mjs'
 import {Transport} from './transport.mjs'
@@ -491,7 +492,11 @@ function cancelMic() {
   clearInterval(micClock)
   microphone.cancel()
 }
-modal.addEventListener('close',cancelMic)
+modal.addEventListener('close',()=>{
+  cancelMic()
+  u.writer?.stop()
+  u.writer=null
+})
 window.addEventListener('pagehide',cancelMic)
 
 function micDialog() {
@@ -794,6 +799,20 @@ async function act(action,event={}) {
         s.shift=clamp(s.shift+Math.random()*.1-.05,-.45,.45)
       }
     }); break
+    case 'writer':
+      u.writer=new Writer(p(),u.lane,u.scene,t,modal)
+      return u.writer.open(dialog)
+    case 'previewPhrase': return u.writer.preview()
+    case 'varyPhrase': return u.writer.vary()
+    case 'acceptPhrase':
+      for (const input of modal.querySelectorAll('[data-write]')) if (!input.checkValidity()) {
+        throw new Error('Choose a value between '+input.min+' and '+input.max)
+      }
+      edit(()=>{
+        scene().clips[u.lane]=u.writer.clip
+        focusClip()
+      })
+      break
     case 'generate': return generator()
     case 'usePattern': return usePattern()
     default: return
@@ -837,6 +856,7 @@ function updatePad() {
 
 function handleInput(e) {
   const input=e.target
+  if (u.writer && input.closest('dialog')) u.writer.change(input)
   if (input.dataset.field) setValue(input)
   if (input.id==='hits'||input.id==='rotation') showPattern()
 }

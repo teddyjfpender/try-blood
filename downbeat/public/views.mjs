@@ -228,7 +228,8 @@ export function editor(p,u,t) {
       <strong>${esc(v.name)} <span>/</span> ${esc(p.scenes[scene].name)}</strong>
       <div class="switch">${[['steps','Steps'],['roll','Piano roll'],['keys','Keys'],...(v.sample?[['slices','Slices']]:[])].map(([k,title])=>b('tab:'+k,title,title,tab===k?'on':'')).join('')}</div>
       <div class="spacer"></div>
-      ${tool('generate','Generate Euclidean rhythm','spark')}
+      ${b('writer','Write four bars',icon('spark',14)+'Write','solid write')}
+      ${tool('generate','Generate Euclidean rhythm','random')}
       ${tool('clipMenu','Clip tools','more','solid',17)}
     </div>
     <div class="editor-body">${content}</div>
