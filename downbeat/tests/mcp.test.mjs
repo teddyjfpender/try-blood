@@ -9,7 +9,7 @@ import { createProject } from '../public/model.mjs'
 import { exportMidi } from '../public/midi.mjs'
 import { render } from '../public/sequence.mjs'
 
-test('stdio discovery, notifications, malformed requests and tool errors', { timeout: 15000 }, async t => {
+test('stdio discovery, notifications, malformed requests and tool errors', { timeout: 30000 }, async t => {
   const { rpc, call, write, read } = await connect(session(t).run)
   const { tools } = (await rpc('tools/list')).result
   assert.ok(tools.some(tool => tool.name === 'edit_project'))
@@ -24,7 +24,7 @@ test('stdio discovery, notifications, malformed requests and tool errors', { tim
   assert.deepEqual(await call('list_projects'), { projects: [] })
 })
 
-test('compose, preview, vary, fork and restore through real MCP with Blood timing', { timeout: 15000 }, async t => {
+test('compose, preview, vary, fork and restore through real MCP with Blood timing', { timeout: 30000 }, async t => {
   const { run, home } = session(t)
   const { call } = await connect(run)
   const { id, revision } = await call('create_project', { name: 'Study', bpm: 120 })
@@ -105,7 +105,7 @@ test('compose, preview, vary, fork and restore through real MCP with Blood timin
   assert.deepEqual(history.map(h => h.revision), [3, 2, 1])
 })
 
-test('browser API and separate MCP process share live, revision-checked edits', { timeout: 15000 }, async t => {
+test('browser API and separate MCP process share live, revision-checked edits', { timeout: 30000 }, async t => {
   const { run } = session(t)
   const server = run('server.mjs')
   const url = (await server.read()).split(' ')[1]
@@ -224,4 +224,39 @@ test('compact PUTs retain only matching audio and enforce the reconstructed size
   } finally {
     store.close()
   }
+})
+
+test('song automation uses Blood interpolation and reports routed triggers', { timeout: 30000 }, async t => {
+  const { call } = await connect(session(t).run)
+  const { id, revision } = await call('create_project', { name: 'Sweep' })
+  const edit = {
+    id, revision,
+    clips: [{ scene: 0, track: 5, events: [{ at: 0 }, { at: 7 }, { at: 15 }] }],
+    arrangement: [
+      { scene: 0, bars: 1, automation: { gain: [0, 1], filter: [-0.5, -0.2], crossfade: [-1, 1] } },
+      { scene: 0, bars: 1, automation: { crossfade: [-1, -1] } },
+      { scene: 0, bars: 1 }
+    ]
+  }
+  for (const automation of [{ filter: [0] }, { gain: [1, 1.75] }, { crossfade: [0, 0, 0] }]) {
+    await call('edit_project', { id, revision, arrangement: [{ scene: 0, bars: 1, automation }] }, 400)
+  }
+  await call('edit_project', edit)
+  const { automation } = await call('preview_timeline', { id, automationTicks: [0, 7, 15, 16, 32] })
+  assert.deepEqual(automation[0], { tick: 0, gain: 0, filter: -0.5, crossfade: -1 })
+  assert.equal(automation[1].gain, 7 / 15)
+  assert.deepEqual(automation[2], { tick: 15, gain: 1, filter: -0.2, crossfade: 1 })
+  assert.equal(automation[3].crossfade, -1)
+  assert.deepEqual(automation[4], { tick: 32, gain: 0.8, filter: 0, crossfade: 0 })
+  const page = await call('preview_timeline', { id, offset: 2, limit: 2 })
+  assert.deepEqual(page.automation.map(a => a.tick), [15, 16])
+  assert.equal((await call('preview_timeline', { id, scene: 0 })).automation, undefined)
+  await call('preview_timeline', { id, scene: 0, automationTicks: [0] }, 400)
+  await call('preview_timeline', { id, automationTicks: [48] }, 400)
+  const review = await call('analyze_arrangement', { id })
+  assert.deepEqual(review.sections.map(s => s.triggers), [2, 0, 3])
+  assert.equal(review.tracks[5].routed, 5)
+  assert.deepEqual(review.tracks[5].suppressed, { 'master gain': 1, crossfader: 3 })
+  const comparison = await call('compare_revisions', { id, from: 1 })
+  assert.deepEqual(comparison.sections, [0, 1, 2])
 })

@@ -1,9 +1,9 @@
 import { createProject, presets } from '../public/model.mjs'
-import { render, sceneBars, totalBars } from '../public/sequence.mjs'
+import { automationAt, render, sceneBars, totalBars } from '../public/sequence.mjs'
 import { exportMidi } from '../public/midi.mjs'
-import { analyze, compare, scaleMidi } from './review.mjs'
+import { analyze, compare, scaleMidi, triggerTick } from './review.mjs'
 import { applyEdits, editFields, index, projectFields } from './edits.mjs'
-import { checkInput, choice, integer, object, string } from './schema.mjs'
+import { array, checkInput, choice, integer, object, string } from './schema.mjs'
 import { checkProject, ProjectError } from './store.mjs'
 
 const id = string(36, 'Project ID returned by list_projects or create_project')
@@ -85,15 +85,27 @@ tool('read_clip', 'Read all occupied steps of one clip. Indices start at zero. A
   })
 
 tool('preview_timeline', 'Run the Blood sequencer for the song or one scene. Return scheduled triggers with times and durations in seconds, including muted tracks, probability, swing and repeats. This does not measure audio levels.',
-  object({ ...read, scene: index, offset: integer(0, 262144), limit: integer(1, 128) }, ['id']), true,
-  (store, { id, revision, scene, offset = 0, limit = 24 }) => {
+  object({
+    ...read, scene: index, offset: integer(0, 262144), limit: integer(1, 128),
+    automationTicks: array(integer(0, 4095), 64, 'Song only. Read master controls at these zero-based sixteenths.')
+  }, ['id']), true,
+  (store, { id, revision, scene, offset = 0, limit = 24, automationTicks }) => {
     const record = store.read(id, revision)
-    const { events, seconds } = render(record.project, scene ?? null)
+    const project = record.project
+    const ticks = totalBars(project) * 16
+    if (automationTicks && (scene !== undefined || automationTicks.some(t => t >= ticks))) {
+      throw new ProjectError(400, 'Select automation ticks inside the song and omit scene')
+    }
+    const { events, seconds } = render(project, scene ?? null)
     const byTrack = Array(8).fill(0)
     for (const event of events) byTrack[event.track]++
+    const page = events.slice(offset, offset + limit)
+    if (scene === undefined && !automationTicks && project.arrangement.some(s => s.automation)) {
+      automationTicks = [...new Set(page.map(event => triggerTick(project, event.time, ticks)))]
+    }
     return {
-      ...metadata(record), seconds, triggers: events.length, byTrack, offset,
-      events: events.slice(offset, offset + limit)
+      ...metadata(record), seconds, triggers: events.length, byTrack, offset, events: page,
+      automation: automationTicks?.map(tick => ({ tick, ...automationAt(project, tick) }))
     }
   })
 
@@ -112,7 +124,7 @@ tool('edit_project', 'Apply one atomic batch to the inspected revision. Use zero
     return metadata(store.save(record.project, 'agent', input.id, input.revision))
   })
 
-tool('analyze_arrangement', 'Find blocked tracks, nominal pitch classes outside the scale before tuning, and sections or bars without new triggers. Track counts include all scheduled events. Section counts exclude blocked tracks. The analysis uses score events and mixer settings.',
+tool('analyze_arrangement', 'Find blocked tracks, nominal pitch classes outside the scale before tuning, and sections or bars without new triggers. Track counts include all scheduled events. Section counts reflect master automation and exclude blocked tracks. The analysis uses score events and mixer settings.',
   object(read, ['id']), true, (store, { id, revision }) => {
     const record = store.read(id, revision)
     return { ...metadata(record), ...analyze(record.project) }

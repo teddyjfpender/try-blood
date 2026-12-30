@@ -13,6 +13,7 @@ export class Spectrum {
     this.rate = rate
     this.values = new Float32Array(48)
     this.n = analyser.fftSize
+    this.input = new Float32Array(this.n)
     this.count = this.n * 2 + this.values.length
     this.ptr = allocate(wasm, this.count)
   }
@@ -20,7 +21,8 @@ export class Spectrum {
   read() {
     const {wasm, analyser, ptr, values, n, rate} = this
     const dest = ptr + n * 8
-    analyser.getFloatTimeDomainData(new Float32Array(wasm.memory.buffer, ptr, n))
+    analyser.getFloatTimeDomainData(this.input)
+    new Float32Array(wasm.memory.buffer, ptr, n).set(this.input)
     wasm.db_spectrum(ptr, n * 2, dest, values.length, rate)
     const data = new Float32Array(wasm.memory.buffer, dest, values.length)
     for (let i = 0; i < values.length; i++) {
@@ -45,7 +47,7 @@ export function analyseTempo(wasm, buffer, sample) {
   const ptr = allocate(wasm, count)
   try {
     const input = new Float32Array(wasm.memory.buffer, ptr, frames)
-    buffer.copyFromChannel(input, 0, start)
+    input.set(buffer.getChannelData(0).subarray(start, start + frames))
     if (buffer.numberOfChannels > 1) {
       const right = buffer.getChannelData(1)
       for (let i = 0; i < frames; i++) input[i] = 0.5 * (input[i] + right[start + i])

@@ -1,3 +1,4 @@
+import {automationAt, duration as tickSeconds, totalBars} from '../sequence.mjs'
 import {room, Sources} from './source.mjs'
 import {Rack} from './rack.mjs'
 import {wav} from './wav.mjs'
@@ -45,7 +46,7 @@ export class Engine {
     const {ctx, project} = this
     const track = project.tracks[event.track]
     const lane = this.rack.channels[event.track]
-    // A muted key track can still drive the ducking envelope in a stem.
+    // An audible kick on a different track can still duck an isolated stem.
     // Retain muted voices live so an unmute mid-note reveals the sustain.
     if (!this.live && !lane.audible) {
       if (lane.trigger) this.rack.hit(event.track, event.time, event.cutoff)
@@ -110,6 +111,14 @@ export class Engine {
     }
   }
 
+  automate(settings, time) {
+    this.rack.automate(settings, time)
+  }
+
+  resetAutomation() {
+    this.rack.resetAutomation()
+  }
+
   spectrum() {
     this.meter ??= new Spectrum(this.sources.wasm, this.analyser, this.ctx.sampleRate)
     return this.meter.read()
@@ -146,7 +155,7 @@ export class Engine {
 }
 
 export async function bounce(wasm, project, events, duration, {
-  stem = null, tail = 2, rate = 44100, bits = 16,
+  stem = null, tail = 2, rate = 44100, bits = 16, song = false,
 } = {}) {
   if (stem !== null && (!Number.isInteger(stem) || stem < 0 || stem > 7)) throw new Error('Invalid stem.')
   const frames = Math.ceil((duration + tail) * rate)
@@ -160,13 +169,19 @@ export async function bounce(wasm, project, events, duration, {
   }
 
   // An edit in the live UI during rendering cannot alter the bounced take.
-  const snapshot = structuredClone(project)
+  // Events can share their note arrays with the editor's steps.
+  const {snapshot, queue} = structuredClone({snapshot:project, queue:events})
   const ctx = new OfflineAudioContext(2, frames, rate)
   const engine = new Engine(ctx, wasm, snapshot, stem)
   try {
     await engine.prepare()
+    if (song && snapshot.arrangement.some(part => part.automation)) {
+      const step = tickSeconds(snapshot)
+      const ticks = totalBars(snapshot) * 16
+      for (let i = 0; i < ticks; i++) engine.automate(automationAt(snapshot, i), i * step)
+    }
     let yielded = performance.now()
-    for (const event of events) {
+    for (const event of queue) {
       engine.play(event)
       if (performance.now() - yielded > 24) {
         await new Promise(resolve => setTimeout(resolve, 0))

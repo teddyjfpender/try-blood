@@ -112,6 +112,7 @@ class Channel {
     this.high = eq(ctx, 'highshelf', 8000)
     this.drive = drive(ctx)
     this.fader = gain(ctx)
+    this.cross = gain(ctx)
     this.pan = ctx.createStereoPanner()
     this.pump = gain(ctx)
     this.meter = ctx.createAnalyser()
@@ -119,7 +120,7 @@ class Channel {
     this.room = gain(ctx)
     this.echo = gain(ctx)
     chain(this.input, this.low, this.mid, this.high, this.drive.input)
-    chain(this.drive.output, this.fader, this.pan, this.pump, this.meter, mixer.sum)
+    chain(this.drive.output, this.fader, this.cross, this.pan, this.pump, this.meter, mixer.sum)
     chain(this.meter, this.room, mixer.room)
     chain(this.meter, this.echo, mixer.echo)
   }
@@ -129,7 +130,8 @@ class Channel {
   }
 
   update(set, track, master, audible) {
-    this.audible = audible && track.gain > 0 && busGain(track.bus, master.crossfade) > 0
+    this.audible = audible && track.gain > 0
+    this.bus = track.bus
     this.kick = track.voice === 'kick'
     this.depth = master.pump
     if (this.base !== track.cutoff) {
@@ -145,7 +147,7 @@ class Channel {
     set(this.high.gain, track.high + tilt)
     this.drive.update(set, track.drive)
     set(this.pan.pan, track.pan)
-    set(this.fader.gain, audible ? track.gain * busGain(track.bus, master.crossfade) : 0)
+    set(this.fader.gain, audible ? track.gain : 0)
     set(this.room.gain, track.reverb)
     set(this.echo.gain, track.delay)
   }
@@ -177,6 +179,7 @@ export class Rack {
   constructor(ctx, ir) {
     this.ctx = ctx
     this.ir = ir
+    this.moves = []
     this.set = control(ctx)
     this.sum = gain(ctx, 0.68)
     this.echo = gain(ctx)
@@ -204,31 +207,83 @@ export class Rack {
     this.settings = master
     this.fx.update(this.set, master, this.bpm)
     this.drive.update(this.set, master.drive)
-    this.set(this.master.gain, master.gain * 0.5)
-    const nyquist = Math.min(21000, this.ctx.sampleRate * 0.48)
-    const hp = 18 * (Math.min(8500, nyquist) / 18) ** Math.max(0, master.filter)
-    const lp = nyquist * (70 / nyquist) ** Math.max(0, -master.filter)
-    this.set(this.highpass.frequency, hp)
-    this.set(this.lowpass.frequency, lp)
     const anySolo = project.tracks.some(t => t.solo)
     project.tracks.forEach((track, i) => {
       const on = !track.mute && (!anySolo || track.solo)
       const lane = this.channels[i]
       lane.update(this.set, track, master, stem === null ? on : stem === i)
-      lane.trigger = lane.kick && on && track.gain > 0 && busGain(track.bus, master.crossfade) > 0
+      lane.trigger = lane.kick && on && track.gain > 0
     })
+    this.levels(this.set, master)
+  }
+
+  levels(set, master) {
+    set(this.master.gain, master.gain * 0.5)
+    const nyquist = Math.min(21000, this.ctx.sampleRate * 0.48)
+    const hp = 18 * (Math.min(8500, nyquist) / 18) ** Math.max(0, master.filter)
+    const lp = nyquist * (70 / nyquist) ** Math.max(0, -master.filter)
+    set(this.highpass.frequency, hp)
+    set(this.lowpass.frequency, lp)
+    for (const channel of this.channels) {
+      set(channel.cross.gain, busGain(channel.bus, master.crossfade))
+    }
+  }
+
+  // Blood supplies the automation values at grid boundaries. Interpolate on
+  // the audio clock between them. Keep the performance crossfader separate
+  // from each channel fader so it cannot reopen a muted track.
+  automate(settings, time) {
+    const now = this.ctx.currentTime
+    const when = Math.max(now, time)
+    const first = !this.moves.length
+    this.levels((param, value) => {
+      if (first) param.setValueAtTime(value, when)
+      else param.linearRampToValueAtTime(value, when)
+    }, settings)
+    this.moves.push({time:when, crossfade:settings.crossfade})
+    while (this.moves.length > 1 && this.moves[1].time <= now) this.moves.shift()
+  }
+
+  resetAutomation() {
+    if (!this.moves.length) return
+    const now = this.ctx.currentTime
+    this.moves.length = 0
+    this.levels((param, value) => {
+      param.cancelScheduledValues(now)
+      param.setTargetAtTime(value, now, 0.006)
+    }, this.settings)
+  }
+
+  // Future AudioParam values cannot be queried from script. Find the
+  // scheduled bus level when deciding if a kick should trigger ducking.
+  busLevel(bus, time) {
+    let lo = 0
+    let hi = this.moves.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (this.moves[mid].time <= time) lo = mid + 1
+      else hi = mid
+    }
+    const before = this.moves[lo - 1]
+    if (!before) return busGain(bus, this.settings.crossfade)
+    const after = this.moves[lo]
+    const start = busGain(bus, before.crossfade)
+    if (!after) return start
+    const fraction = (time - before.time) / (after.time - before.time)
+    return start + (busGain(bus, after.crossfade) - start) * fraction
   }
 
   hit(index, time, cutoff) {
     const lane = this.channels[index]
     lane.lock(time, cutoff)
-    if (lane.trigger) {
+    if (lane.trigger && this.busLevel(lane.bus, time) > 0) {
       for (const channel of this.channels) channel.duck(time, this.bpm)
     }
     return lane.input
   }
 
   reset() {
+    this.resetAutomation()
     for (const lane of this.channels) lane.reset(this.ctx.currentTime)
     // Discard the feedback loop and reverb tail so the next transport
     // starts clean, including after changing projects during playback.

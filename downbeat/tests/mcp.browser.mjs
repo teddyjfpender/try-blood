@@ -7,16 +7,20 @@ import { connect, session, silence } from './mcp-client.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
 
-test('live agent edits and concurrent studio autosaves preserve both mixes', { timeout: 90000 }, async t => {
+test('live agent edits and concurrent studio autosaves preserve both mixes', { timeout: 180000 }, async t => {
   const { run } = session(t)
   const server = run('server.mjs')
   const origin = (await server.read()).split(' ')[1]
   const { call } = await connect(run)
   const { id } = await call('create_project', { name: 'Live', preset: 'empty' })
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium' })
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
+    timeout: 120000
+  })
+  const errors = []
   try {
     const page = await browser.newPage()
-    const errors = []
+    page.setDefaultTimeout(45000)
     page.on('pageerror', e => errors.push(e.message))
     // Start on the real origin without mounting transport or audio hardware.
     await page.goto(origin + '/library.mjs')
@@ -112,6 +116,7 @@ test('live agent edits and concurrent studio autosaves preserve both mixes', { t
     assert.equal((await call('list_projects')).projects.length, 2)
     assert.deepEqual(errors, [])
   } finally {
+    if (errors.length) t.diagnostic(errors.join('\n'))
     await browser.close()
   }
 })

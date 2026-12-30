@@ -1,6 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util'
 import { busGain } from '../public/audio/rack.mjs'
-import { pitchNames, render, scaleNote, totalBars } from '../public/sequence.mjs'
+import { automationAt, duration, pitchNames, render, scaleNote, totalBars } from '../public/sequence.mjs'
 
 export function scaleMidi(project) {
   const degrees = { pentatonic: 5, chromatic: 12 }[project.scale] ?? 7
@@ -16,6 +16,12 @@ function blocked(track, master, solo) {
   if (track.voice === 'sample' && !track.sample) return 'missing sample'
 }
 
+// Song automation is sampled on the sixteenth grid. Microtiming can place a
+// note just before a section boundary, under the preceding section's controls.
+export function triggerTick(project, time, ticks) {
+  return Math.min(ticks - 1, Math.floor(time / duration(project) + 1e-10))
+}
+
 // Count actual trigger times, including swing, microtiming and seeded chance.
 // A held pad or a delay tail can span a whole bar without a new trigger.
 export function analyze(project) {
@@ -24,19 +30,23 @@ export function analyze(project) {
   const scale = new Set(scaleMidi(project).map(n => n % 12))
   const pitched = new Set(['bass', 'acid', 'sub', 'pluck', 'keys', 'pad', 'lead', 'bell'])
   const tracks = project.tracks.map((track, i) => ({
-    track: i, blockedBy: blocked(track, project.master, solo), triggers: 0, outsideScale: new Set()
+    track: i, triggers: 0, routed: 0, suppressed: {}, outsideScale: new Set()
   }))
   const bars = Array.from({ length: totalBars(project) }, () => Array(8).fill(0))
-  const barDuration = 240 / project.bpm
+  const controls = new Array(bars.length * 16)
   for (const { time, track, notes } of events) {
     const lane = tracks[track]
     lane.triggers++
     if (pitched.has(project.tracks[track].voice)) {
       for (const note of notes) if (!scale.has(note % 12)) lane.outsideScale.add(pitchNames[note % 12])
     }
-    if (!lane.blockedBy) {
-      const bar = Math.min(bars.length - 1, Math.floor(time / barDuration + 1e-10))
-      bars[bar][track]++
+    const tick = triggerTick(project, time, controls.length)
+    const master = controls[tick] ??= automationAt(project, tick)
+    const reason = blocked(project.tracks[track], master, solo)
+    if (reason) lane.suppressed[reason] = (lane.suppressed[reason] ?? 0) + 1
+    else {
+      lane.routed++
+      bars[Math.floor(tick / 16)][track]++
     }
   }
   let cursor = 0
@@ -52,7 +62,10 @@ export function analyze(project) {
       barsWithoutTriggers: slice.flatMap((row, i) => row.some(Boolean) ? [] : [startBar + i])
     }
   })
-  for (const track of tracks) track.outsideScale = Array.from(track.outsideScale)
+  for (const track of tracks) {
+    track.outsideScale = Array.from(track.outsideScale)
+    if (!track.routed && track.triggers) track.blockedBy = Object.keys(track.suppressed).join(', ')
+  }
   return { seconds, tracks, sections }
 }
 
@@ -84,5 +97,9 @@ export function compare(before, after) {
     const renamed = name !== previous.name
     return renamed || edits.length ? [{ scene, renamed, clips: edits }] : []
   })
-  return { settings, master, tracks, scenes }
+  const sections = []
+  for (let i = 0; i < Math.max(before.arrangement.length, after.arrangement.length); i++) {
+    if (!equal(before.arrangement[i], after.arrangement[i])) sections.push(i)
+  }
+  return { settings, master, tracks, scenes, sections }
 }

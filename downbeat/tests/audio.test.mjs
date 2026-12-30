@@ -123,7 +123,7 @@ test('sample tempo detection follows the trimmed rhythm and fit uses its exact l
     const data = new Float32Array(Math.ceil(rate * 60 / bpm * 16))
     const buffer = {
       length:data.length, duration:data.length / rate, sampleRate:rate, numberOfChannels:1,
-      copyFromChannel(dest, channel, start) { dest.set(data.subarray(start, start + dest.length)) },
+      getChannelData() { return data },
     }
     const track = {sample:{start:0.5, end:1, root:56}}
     assert.equal(analyseTempo(wasm, buffer, track.sample).bpm, null)
@@ -137,4 +137,35 @@ test('sample tempo detection follows the trimmed rhythm and fit uses its exact l
     assert.equal(fit.gate, 16)
     assert.throws(() => fitBars(track, buffer, bpm, 0.25))
   }
+})
+
+test('scheduled crossfades drive the sidechain at event time and stop restores manual values', async () => {
+  const {Rack} = await import('../public/audio/rack.mjs')
+  const fakeParam = () => ({
+    calls:[],
+    setValueAtTime(...args) { this.calls.push(['set',...args]) },
+    linearRampToValueAtTime(...args) { this.calls.push(['ramp',...args]) },
+    cancelScheduledValues(...args) { this.calls.push(['cancel',...args]) },
+    setTargetAtTime(...args) { this.calls.push(['target',...args]) },
+  })
+  const rack = Object.assign(Object.create(Rack.prototype), {
+    ctx:{currentTime:0, sampleRate:48000}, moves:[],
+    settings:{gain:0.8, filter:0, crossfade:0},
+    master:{gain:fakeParam()}, lowpass:{frequency:fakeParam()}, highpass:{frequency:fakeParam()},
+    channels:['A','B','THRU'].map(bus => ({bus, cross:{gain:fakeParam()}})),
+  })
+  rack.automate({gain:1, filter:-1, crossfade:-1}, 1)
+  rack.automate({gain:0, filter:1, crossfade:1}, 2)
+  assert.equal(rack.busLevel('A', 0.5), 1)
+  assert.equal(rack.busLevel('B', 1), 0)
+  assert.equal(rack.busLevel('A', 1.5), 0.5)
+  assert.equal(rack.busLevel('THRU', 1.5), 1)
+  assert.equal(rack.busLevel('A', 2.5), 0)
+  assert.deepEqual(rack.master.gain.calls,[['set',0.5,1],['ramp',0,2]])
+  assert.deepEqual(rack.highpass.frequency.calls,[['set',18,1],['ramp',8500,2]])
+  assert.deepEqual(rack.lowpass.frequency.calls,[['set',70,1],['ramp',21000,2]])
+  rack.ctx.currentTime = 1.25
+  rack.resetAutomation()
+  assert.deepEqual(rack.master.gain.calls.slice(-2), [['cancel',1.25],['target',0.4,1.25,0.006]])
+  assert.equal(rack.busLevel('A', 2.5), 1)
 })

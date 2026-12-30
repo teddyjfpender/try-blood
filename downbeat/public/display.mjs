@@ -31,6 +31,7 @@ export class Display {
     this.parts = [...$$('[data-section]')]
     this.cells = [...$$('[data-cell]')]
     this.clock = $('.counter')
+    this.spectrum = $('#spectrum')
     this.frame = null
     this.wave()
     for (const input of $$('[data-field]')) showControl(input)
@@ -97,6 +98,20 @@ export class Display {
     }
   }
 
+  drawSpectrum() {
+    const canvas=this.spectrum
+    if (!canvas) return
+    const ctx=canvas.getContext('2d')
+    const levels=this.t.engine.spectrum()
+    ctx.clearRect(0,0,canvas.width,canvas.height)
+    for (let i=0;i<levels.length;i++) {
+      const x=i*canvas.width/levels.length
+      const height=Math.max(2,Math.round(levels[i]*canvas.height))
+      ctx.fillStyle=height>2?'#c6fb66':'#3e4148'
+      ctx.fillRect(x,canvas.height-height,4.8,height)
+    }
+  }
+
   draw() {
     const {t,u}=this
     if (!this.frame || t.playing || this.u.take) {
@@ -132,9 +147,12 @@ export class Display {
           $('#songhead').style.left = tick/(totalBars(p)*16)*100+'%'
         }
       }
-      if (u.take && $('#take-time')) $('#take-time').textContent=timecode(u.take.elapsed)
+      if (u.take) for (const clock of $$('.elapsed,#take-time')) clock.textContent=timecode(u.take.elapsed)
     }
-    if (t.engine && this.meters.length) {
+    const now=performance.now()
+    if (t.engine && this.meters.length && (!this.drawn || now-this.drawn>=32)) {
+      this.drawn=now
+      this.drawSpectrum()
       for (const meter of this.meters) {
         const id=meter.dataset.meter
         const master=id==='master'

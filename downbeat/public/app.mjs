@@ -1,7 +1,9 @@
+import {Microphone} from './microphone.mjs'
 import {Library} from './library.mjs'
 import {Transport} from './transport.mjs'
 import {loadBlood,scaleNote,pitchName,scales,pitchNames,render,euclidean,transpose,totalBars,sceneBars,duration} from './sequence.mjs'
 import {clip,step,createProject,defaults,serialize,validate,palette} from './model.mjs'
+import {analyseTempo,fitBars} from './audio/analysis.mjs'
 import {bounce,decodeSample} from './audio/engine.mjs'
 import {importMidi,exportMidi,connectMidi} from './midi.mjs'
 import {esc,button as b,icon,tool,select,pad,colors,clamp,count,cap,control} from './ui.mjs'
@@ -40,6 +42,7 @@ function report(error) {
 }
 
 function status(state=saveState) {
+  document.title=p().name+' · Downbeat'
   saveState=state
   if (!$('#saving')) return
   $('#saving').innerHTML = '<i></i>'+esc(state)+' · v'+library.record.revision
@@ -86,7 +89,7 @@ function redraw() {
   u.index=clamp(u.index,0,current().length-1)
   u.page=clamp(u.page,0,Math.ceil(current().length/16)-1)
   document.title=p().name+' · Downbeat'
-  $('#top').innerHTML=view.top(p(),t,library)
+  $('#top').innerHTML=view.top(p(),t,library,u)
   status()
   $('#toolbar').innerHTML=view.toolbar(p(),t,u)
   const modes={session:view.matrix,song:view.arrangement,mixer:view.mixer,fx:view.performance}
@@ -433,7 +436,7 @@ async function saveFile() {
       action.textContent='Rendering…'
       action.disabled=true
       try {
-        const blob=await bounce(blood,project,events,seconds,{stem,tail:+read('tail'),rate:+read('rate'),bits:+read('bits')})
+        const blob=await bounce(blood,project,events,seconds,{song:scene===null,stem,tail:+read('tail'),rate:+read('rate'),bits:+read('bits')})
         download(blob,output)
       } finally {
         action.disabled=false
@@ -480,6 +483,46 @@ async function sampleFile(file,lane) {
   await t.preparing
   display.wave()
   notice('Sample loaded · '+buffer.duration.toFixed(2)+' s')
+}
+
+const microphone=new Microphone()
+let micClock
+function cancelMic() {
+  clearInterval(micClock)
+  microphone.cancel()
+}
+modal.addEventListener('close',cancelMic)
+window.addEventListener('pagehide',cancelMic)
+
+function micDialog() {
+  dialog('Record a sample',`
+    <p>Record up to 20 seconds into ${esc(channel().name)}. Input stays local. The saved take becomes part of this project and its revision history.</p>
+    <p>Use headphones to keep playback out of the recording. Microphone monitoring is off.</p>
+    <div class="row" id="mic-actions">${apply('startMic','Start recording')}${b('close','Cancel','Cancel','solid')}</div>`)
+}
+
+async function startMic() {
+  const actions=$('#mic-actions')
+  actions.innerHTML='<span>Waiting for microphone…</span>'+b('close','Cancel','Cancel','solid')
+  await t.enable()
+  if (!modal.open || !actions.isConnected) return
+  await microphone.start(t.context,()=>finishMic().catch(report),error=>{cancelMic();report(error)})
+  if (!microphone.recorder || !modal.open) return
+  actions.innerHTML=apply('finishMic','Use recording')+b('close','Discard','Discard','solid')+'<span class="red" id="mic-time"></span>'
+  micClock=setInterval(()=>{
+    const clock=$('#mic-time')
+    if (clock && microphone.recorder) clock.textContent=microphone.recorder.elapsed.toFixed(1)+' / '+microphone.limit+' s'
+  },100)
+}
+
+async function finishMic() {
+  clearInterval(micClock)
+  const actions=$('#mic-actions')
+  const lane=u.lane
+  const file=await microphone.stop()
+  if (!file || !actions?.isConnected || !modal.open) return
+  modal.close()
+  await sampleFile(file,lane)
 }
 
 async function connect() {
@@ -548,6 +591,52 @@ function keyMenu() {
     apply('saveKey'))
 }
 
+async function fitDialog() {
+  const engine=await t.enable()
+  const buffer=engine.sampleBuffer(u.lane)
+  const v=channel()
+  if (!buffer || !v.sample) throw new Error('Load a sample first')
+  const {bpm,confidence}=analyseTempo(blood,buffer,v.sample)
+  const seconds=(v.sample.end-v.sample.start)*buffer.duration
+  const options=[]
+  for (const bars of [1,2,4]) {
+    try {
+      const result=fitBars(v,buffer,p().bpm,bars)
+      options.push([bars,bars+' bar'+(bars===1?'':'s')+' · '+result.tune.toFixed(2)+' st'])
+    } catch { /* Outside the instrument’s tuning range */ }
+  }
+  const tip=bpm ? 'Estimated tempo '+bpm.toFixed(1)+' BPM · '+Math.round(confidence*100)+'% confidence'
+    : 'No stable pulse detected. Short or syncopated loops can be ambiguous.'
+  dialog('Fit sample to tempo',`
+    <p>${esc(v.sample.name)} · ${seconds.toFixed(2)} s</p>
+    <p>${tip}</p>
+    ${bpm?b('match:'+Math.round(bpm),'Match project tempo','Set project tempo to '+Math.round(bpm)+' BPM','solid'):''}
+    ${options.length?choice('fitBars','Length',options,options[0][0])+
+      '<p>Varispeed changes pitch and playback rate across this track. This replaces the selected clip with one continuous sample at the new rate.</p>'+
+      apply('fitApply','Fit to '+p().bpm+' BPM'):'<p>Trim a longer section or choose another sample to fit within two octaves.</p>'}`)
+}
+
+function envelopes(i) {
+  const part=p().arrangement[i]
+  u.section=i
+  u.ramps=structuredClone(part.automation||{})
+  drawRamps()
+}
+
+function drawRamps() {
+  const part=p().arrangement[u.section]
+  const labels={gain:'Master level',filter:'Filter',crossfade:'Crossfader'}
+  dialog('Section '+(u.section+1)+' · Automation',`
+    <p>${esc(p().scenes[part.scene].name)} · ${part.bars} bars. Set a start and end value for each active control. Other sections retain their own mix.</p>
+    ${Object.entries(labels).map(([key,label])=>{
+      const pair=u.ramps[key]
+      return '<div class="envelope"><div class="row"><strong>'+label+'</strong><div class="spacer"></div>'+
+        b('envelope:'+key,'Toggle '+label,pair?'On':'Off',pair?'lit':'solid')+'</div>'+
+        (pair?control('from',key,pair[0],'horizontal','Start')+control('to',key,pair[1],'horizontal','End'):'')+'</div>'
+    }).join('')}
+    ${apply('saveEnvelopes','Save automation')}`)
+}
+
 function trackMenu() {
   dialog('Track settings',field('Name','name',channel().name)+
     choice('base','Default note',Array.from({length:128},(_,i)=>[i,pitchName(i)]),channel().note)+
@@ -607,6 +696,9 @@ async function act(action,event={}) {
     case 'mute': case 'solo': return edit(project=>project.tracks[i][key]=!project.tracks[i][key])
     case 'rack': u.rack=arg; return redraw()
     case 'audition': return sound([channel().note],.85,channel().voice==='sample'?64:3)
+    case 'microphone': return micDialog()
+    case 'startMic': return startMic()
+    case 'finishMic': return finishMic()
     case 'loadSample': return $('#sample').click()
     case 'reverse': return edit(()=>channel().sample.reverse=!channel().sample.reverse)
     case 'chop':
@@ -615,6 +707,31 @@ async function act(action,event={}) {
     case 'dropSample':
       u.tab='steps'
       return edit(()=>{delete channel().sample; channel().voice='keys'},{samples:true})
+    case 'fit': return fitDialog()
+    case 'fitApply': {
+      const {tune,note,gate}=fitBars(channel(),t.engine.sampleBuffer(u.lane),p().bpm,+read('fitBars'))
+      edit(()=>{
+        const c=clip(gate)
+        c.steps[0]=step(note,{gate})
+        scene().clips[u.lane]=c
+        Object.assign(channel(),{tune,note,voice:'sample'})
+        u.tab='steps'
+        focusClip()
+      })
+      break
+    }
+    case 'match': edit(project=>project.bpm=clamp(i,60,200)); break
+    case 'envelopes': return envelopes(i)
+    case 'envelope':
+      if (u.ramps[arg]) delete u.ramps[arg]
+      else u.ramps[arg]=[p().master[arg],p().master[arg]]
+      return drawRamps()
+    case 'saveEnvelopes':
+      partEdit(items=>{
+        if (Object.keys(u.ramps).length) items[u.section].automation=u.ramps
+        else delete items[u.section].automation
+      })
+      break
     case 'append':
       return dialog('Add section',choice('insert','Scene',p().scenes.map((s,n)=>[n,s.name]),u.scene)+
         field('Bars','newBars',4,32,1)+apply('insert','Append'))
@@ -625,7 +742,7 @@ async function act(action,event={}) {
       if (!t.playing) await t.play()
       return
     case 'move': return partEdit(a=>{[a[i],a[i+j]]=[a[i+j],a[i]]})
-    case 'duplicate': return partEdit(a=>a.splice(i+1,0,{...a[i]}))
+    case 'duplicate': return partEdit(a=>a.splice(i+1,0,structuredClone(a[i])))
     case 'remove': return partEdit(a=>a.splice(i,1))
     case 'fxReset': return edit(project=>Object.assign(project.master,{filter:0,drive:0,pump:0,crossfade:0,delay:.42,reverb:.46}))
     case 'hit': return perform(i,p().tracks[i].note)
@@ -688,6 +805,7 @@ function setValue(input) {
   const [section,key]=input.dataset.field.split('.')
   const value=Number(input.value)
   if (section==='draft') u.draft[key]=value
+  else if (section==='from' || section==='to') u.ramps[key][section==='from'?0:1]=value
   else {
     const obj=section==='master'?p().master:section==='project'?p():section==='sample'?channel().sample:
       section.startsWith('step')?current().steps[+section.slice(4)]:p().tracks[section]

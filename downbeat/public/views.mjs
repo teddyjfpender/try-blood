@@ -3,12 +3,13 @@ import {voices} from './model.mjs'
 import {pitchName, pitchNames, scales, totalBars, scaleNote} from './sequence.mjs'
 
 const color = i => `style="--c:${colors[i]}"`
-export function top(p,t,lib) {
+export function top(p,t,lib,u) {
   return `<div class="brand"><img src="mark.svg" width="33" height="33" alt="">Downbeat</div>
     <div class="project">${b('projects','Open projects',`<span id="project-name">${esc(p.name)}</span>${icon('down',14)}`)}
       <div id="saving" class="caption"></div></div>
     <div class="transport">
-      ${tool('rewind','Return to start','back')}
+      ${u.take?b('capture','End live recording',icon('stop',11)+'<span class="elapsed">'+timecode(u.take.elapsed)+'</span>','armed red'):''}
+      ${tool('rewind','Return to start' ,'back')}
       ${tool('play','Play or stop (Space)',t.playing?'stop':'play','primary play',19)}
       ${tool('record','Record pads, keys or MIDI into live clips (R)','rec','red '+(t.recording?'armed':''),20)}
       <div class="counter" title="Bar · beat · sixteenth">001<span>.</span>1<span>.</span>1</div>
@@ -91,7 +92,7 @@ function padCell(p,t,u,s,l) {
 
 export function matrix(p,t,u) {
   return `<div class="matrix">
-    <div class="scene-title caption">Scenes ${tool('sceneMenu','Scene options','more')}</div>
+    ${b('sceneMenu','Scene options','Scenes '+icon('more',13),'scene-title caption')}
     ${p.tracks.map((v,i)=>channel(v,i,u)).join('')}
     ${p.scenes.map((s,i)=>`<div class="scene-row" data-scene="${i}">
       ${b('scene:'+i,'Launch '+s.name,icon('play',13)+'<span>'+esc(s.name)+'</span>','scene')}
@@ -123,7 +124,7 @@ export function arrangement(p,t,u) {
       <div class="spacer"></div>${tool('loop','Loop song','loop',t.loop?'lit':'',17)}
       ${b('append','Add scene',icon('plus',15)+'Add scene','solid')}</div>
     <div class="timeline">${p.arrangement.map((a,i)=>b('seek:'+i,'Play from '+p.scenes[a.scene].name,esc(p.scenes[a.scene].name),'block',`style="--c:${colors[a.scene]};flex:${a.bars}"`)).join('')}<i id="songhead"></i></div>
-    <div class="parts">${p.arrangement.map(({scene,bars},i)=>{
+    <div class="parts">${p.arrangement.map(({scene,bars,automation},i)=>{
       const at=cursor
       cursor+=bars
       return `<div class="part" data-section="${i}" ${color(scene)}>
@@ -132,7 +133,8 @@ export function arrangement(p,t,u) {
         ${select('section:'+i,'Scene for section '+(i+1),p.scenes.map((s,j)=>[j,s.name]),scene)}
         <label class="field"><input type="number" aria-label="Section ${i+1} bars" min="1" max="32" value="${bars}" data-change="bars:${i}"> bars</label>
         <div class="part-map">${p.scenes[scene].clips.map((c,j)=>`<i style="background:${c.steps.some(Boolean)?colors[j]:'var(--surface)'}"></i>`).join('')}</div>
-        ${tool('move:'+i+':-1','Move earlier','up','',14,i?'':'disabled')}
+        ${tool('envelopes:'+i,'Automate section '+(i+1),'fx',automation?'lit':'',15)}
+        ${tool('move:'+i+':-1' ,'Move earlier','up','',14,i?'':'disabled')}
         ${tool('move:'+i+':1','Move later','down','',14,i===p.arrangement.length-1?'disabled':'')}
         ${tool('duplicate:'+i,'Repeat section','copy')}
         ${tool('remove:'+i,'Remove section','trash','',15,p.arrangement.length<=1?'disabled':'')}
@@ -178,15 +180,16 @@ export function inspector(p,u) {
       </button>
       <div class="tabs">${['sound','mix','sample'].map(k=>b('rack:'+k,cap(k),cap(k),rack===k?'on':'')).join('')}</div>
       ${rack==='sample'? `<div class="sample">
-        ${b('loadSample','Import audio',icon('upload')+(sample?'Replace sample':'Load sample'),'solid')}
+        <div class="row">${b('loadSample','Import audio',icon('upload')+(sample?'Replace':'Load sample'),'solid')}${b('microphone','Record a microphone sample',icon('rec',13)+'Mic','solid mic')}</div>
         ${sample? `<div class="dials">${['start','end','root'].map(k=>control('sample',k,sample[k])).join('')}</div>
-          <div class="row">${b('reverse','Reverse region','Reverse',sample.reverse?'lit':'solid')}${b('chop','Play slices','16 slices','solid')}${tool('dropSample','Remove sample','trash')}</div>`:
+          <div class="row">${b('fit','Fit loop to tempo','Fit loop','solid')}${b('reverse','Reverse region' ,'Reverse',sample.reverse?'lit':'solid')}${b('chop','Play slices','16 slices','solid')}${tool('dropSample','Remove sample','trash')}</div>`:
           '<p>Drop an audio file onto a track. Trim it here, reverse it or play it in 16 slices.</p>'}
       </div>`:`<div class="dials">${fields.map(k=>control(i,k,v[k])).join('')}</div>`}
       <div class="row volume">${icon('wave',15)}${control(i,'gain',v.gain,'horizontal')}${soloMute(v,i)}</div>
     </div>
     <div class="master panel">
-      <div class="row"><strong>Master</strong><div class="spacer"></div>${b('view:fx','Performance controls',icon('fx',15)+'FX','solid')}</div>
+      <div class="row"><strong>Master</strong>
+        <canvas id="spectrum" width="310" height="57" title="Blood spectrum · 40 Hz to 16 kHz"></canvas>${b('view:fx','Performance controls',icon('fx',15)+'FX','solid')}</div>
       <div class="meter big" data-meter="master"><i></i></div>
       ${control('master','gain',p.master.gain,'horizontal','Master level')}
     </div>`

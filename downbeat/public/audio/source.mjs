@@ -68,12 +68,15 @@ export class Sources {
   }
 
   async prepare(tracks) {
-    const previous = this.samples
-    this.samples = tracks.map(({sample}, index) => {
+    // Tracks can chop the same take independently. Share the decoded and
+    // reversed buffers across those tracks, including after a reorder.
+    const decoded = new Map(this.samples.filter(Boolean).map(item => [item.data, item]))
+    this.samples = tracks.map(({sample}) => {
       if (!sample) return null
       const {data} = sample
-      if (previous[index]?.data === data) return previous[index]
+      if (decoded.has(data)) return decoded.get(data)
       const item = {data}
+      decoded.set(data, item)
       item.ready = decodeSample(this.ctx, data).then(buffer => { item.buffer = buffer })
       return item
     })

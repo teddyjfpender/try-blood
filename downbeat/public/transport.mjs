@@ -1,4 +1,4 @@
-import {loadBlood, duration, eventsAt, position, totalBars} from './sequence.mjs'
+import {loadBlood, duration, automationAt, eventsAt, position, totalBars} from './sequence.mjs'
 import {Engine} from './audio/engine.mjs'
 
 export class Transport {
@@ -39,6 +39,7 @@ export class Transport {
   update(samples=false) {
     if (!this.engine) return
     this.engine.update(this.read())
+    if (!this.read().arrangement.some(section=>section.automation)) this.engine.resetAutomation()
     if (samples) {
       this.preparing = this.engine.prepare(this.read())
       this.preparing.catch(this.onError)
@@ -130,7 +131,7 @@ export class Transport {
       const unit = duration(p)
       // Queue on the audio clock, including the earliest negative micro-shift.
       // After a suspended tab, skip missed ticks instead of bursting stale audio.
-      const horizon = now + .085 + .45 * unit
+      const horizon = now + Math.max(.085 + .45 * unit, this.mode==='song' ? unit + .028 : 0)
       if (this.next < now - .1) {
         const skip = Math.ceil((now-this.next)/unit)
         this.tick += skip
@@ -143,15 +144,16 @@ export class Transport {
           if (this.loop) this.tick %= end
           else {
             if (this.next<=now) {
-              clearInterval(this.timer)
-              this.playing = this.recording = false
               this.startTick = 0
-              this.notify()
+              this.stop()
             }
             break
           }
         }
         const tick = this.tick
+        if (song && p.arrangement.some(a=>a.automation)) {
+          this.engine.automate(automationAt(p,tick),this.next)
+        }
         for (const [lane,item] of this.pending) {
           if (tick<item.tick) continue
           this.slots[lane] = item.scene

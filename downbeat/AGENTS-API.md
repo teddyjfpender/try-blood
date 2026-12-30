@@ -55,8 +55,8 @@ All indices start at **zero**. Each bar has 16 sixteenth-note steps. Each projec
 | `inspect_project` | Get the arrangement, scale, mixer, instrument parameters and clip lengths and hit counts per scene. |
 | `read_clip` | Get occupied steps for an ID, scene and track. Unlisted steps are rests. |
 | `edit_project` | Submit an atomic batch with the ID and current revision. Add `dryRun: true` to validate and preview it first. |
-| `preview_timeline` | Run the Blood sequencer for the arrangement or a scene. Page through timed events with `offset` and `limit`. Includes muted tracks. |
-| `analyze_arrangement` | Check routing blocks, nominal pitch classes before tuning, and trigger counts by section after routing. Sustained notes and effects may continue in bars without new triggers. |
+| `preview_timeline` | Run the Blood sequencer for the arrangement or a scene. Page through timed events with `offset` and `limit`. Includes muted tracks. Set `automationTicks` for exact master settings at selected sixteenths of a song. |
+| `analyze_arrangement` | Check routing blocks, nominal pitch classes before tuning, and trigger counts by section after automation, mute and solo. Sustained notes and effects may continue in bars without new triggers. |
 | `project_history` | Inspect the last 16 revisions by default. Up to 128 are retained per project, including the head. |
 | `compare_revisions` | Give `from` and optionally `to` to locate changed fields and steps. The default destination is the latest revision. |
 | `restore_project` | Supply the current `revision` and historical `target`. Restoration appends a new revision. |
@@ -101,7 +101,23 @@ The preview should report five occupied steps on track 2 and one on track 5. Set
 3. Each clip starts from its existing or copied material. Resizing crops or pads with rests. `clear` starts over. An `euclidean` fill replaces the pattern at the new length.
 4. `remove` erases listed steps. Each entry in `events` replaces that whole step. Use either `notes` for MIDI pitches or `degrees` for scale-relative voicings. An omitted pitch uses the track note. Gate and timing shift use sixteenths. `repeat` subdivides a step. `slice` selects one of 16 regions of a trimmed sample.
 5. Reverse, rotation, pitch shifts and velocity or cutoff ramps operate on the resulting clip. Positive rotation moves events later. Ramps span the whole clip and affect occupied steps only.
-6. An optional arrangement replaces the running order with up to 64 sections of 1–32 bars each, at most 256 bars in total. One validation failure rejects the whole batch.
+6. An optional arrangement replaces the running order and its automation with up to 64 sections of 1–32 bars each, at most 256 bars in total. One validation failure rejects the whole batch.
+
+### Automate a transition
+
+Give a section an `automation` object to move a master control between two values. For example, this entry opens a low-pass filter and brings deck B into the mix while deck A keeps playing.
+
+```json
+{
+  "scene": 0,
+  "bars": 2,
+  "automation": { "filter": [-0.75, 0], "crossfade": [-1, 0], "gain": [0.6, 0.8] }
+}
+```
+
+The first value applies on the first sixteenth and the second on the last. Gain ranges from 0 to 1.5. Filter and crossfade range from −1 to 1. Each omitted control uses the project’s master value. Copy existing entries from `inspect_project` when replacing only one section.
+
+To verify this example as the opening section, pass `"automationTicks": [0, 15, 31]` to `preview_timeline` alongside the project ID. By default, the tool shows the master settings at the scheduled trigger ticks in the current page of an automated song. A scene-only preview skips song automation. MIDI export keeps note timing, while the studio’s audio export includes the actual mix.
 
 ## Check the integration
 

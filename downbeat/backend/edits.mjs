@@ -22,6 +22,13 @@ const event = {
   repeat: integer(1, 8, 'Hits per step'), shift: number(-0.45, 0.45, 'Sixteenths'),
   cutoff: unit, slice: integer(0, 15, 'Slice within trimmed sample')
 }
+const endpoints = items => ({ ...array(items, 2, 'Song only. Values at first and last sixteenth.'), minItems: 2 })
+const section = object({
+  scene: index, bars: integer(1, 32),
+  automation: object({
+    gain: endpoints(gain), filter: endpoints(number(-1, 1)), crossfade: endpoints(number(-1, 1))
+  })
+}, ['scene', 'bars'])
 const ramp = object({ from: unit, to: unit }, ['from', 'to'])
 const clipEdit = object({
   scene: index, track: index,
@@ -57,8 +64,7 @@ export const editFields = {
     scene: index, name: string(24), copyFrom: integer(0, 7, 'Copy all eight clips, preserving target name')
   }, ['scene'], 2), 8),
   clips: array(clipEdit, 64, 'Ordered. Copy, resize, clear or fill, remove, replace, reverse, rotate, transpose, ramp.'),
-  arrangement: array(object({ scene: index, bars: integer(1, 32) }, ['scene', 'bars']), 64,
-    'Replace the running order. At most 256 bars total.')
+  arrangement: array(section, 64, 'Replace the running order and section automation. At most 256 bars total.')
 }
 
 function invalid(reason) {

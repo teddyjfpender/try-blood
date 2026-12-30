@@ -1,0 +1,48 @@
+# Sound and recording in Downbeat
+
+For a first mix, launch a scene in **Session**, open **Mixer** and assign one instrument to A and another to B. Leave the drums on THRU. Move the crossfader in **Perform** to switch between parts without dropping the beat. At centre, both sides play at full level. Moving left fades B and moving right fades A.
+
+## Choose what to keep
+
+| Control | Result |
+| --- | --- |
+| **Record** in the transport, or R | Overdub note events into playing clips. Edit pitches, timing and velocity afterwards. |
+| **Perform → Live WAV** | Record the stereo master, including clip launches, rolls, live playing and effects. Stop the take to download it. |
+| **Export → Stereo WAV** | Render the arranged song or a scene offline. Select the whole mix or a single processed stem. |
+| **Export → Project with samples** | Keep a portable, editable copy of the score, mixer, automation and embedded audio. |
+| **Export → MIDI file** | Move note performances to another sequencer. See [MIDI.md](MIDI.md). |
+
+**Live WAV** captures the master at the audio device's context rate in 16-bit PCM. It excludes the metronome and never opens the microphone. Transport stop clears voices and effect tails while capture keeps running. End the take before closing the tab. It finishes automatically at ten minutes or 32 million sample frames, whichever comes first. The recorder needs AudioWorklet support on localhost or another secure context.
+
+For offline WAVs, choose 44.1 or 48 kHz, 16 or 24 bits and a tail of zero, two or five seconds. Use zero for exact musical length. A hard cut can still truncate a ringing note or echo. Each export uses a snapshot, so editing a clip during a render leaves the exported take unchanged. A stem isolates its track even if muted or excluded by solo. It keeps channel processing, bus assignment, ducking from audible kicks and master effects. Because the master uses nonlinear saturation and peak control, summed stems can sound different from the full mix.
+
+## Work with a sample
+
+1. Drop audio on the intended lane or open **Sample → Load sample**. Mono and stereo PCM WAV are the safest choices. Other codecs depend on the browser's decoder. Use audio no longer than two minutes and below 4.49 MiB per import. The saved project, including base64 audio, must fit in 16 MiB.
+2. Trim with **Start** and **End**. The root is the MIDI pitch at which playback runs at the original speed when Tune is zero. A note one octave higher doubles the rate and halves the duration.
+3. Choose **16 slices** to trigger equal regions within the trim range. Reverse plays each selected region backwards while keeping slice numbers fixed. A short gate can cut a slice before it finishes. Attack, decay and tone also affect sampled notes.
+4. **Fit loop** offers two ways to synchronize. Match the project to the estimated BPM, or resample the selection to fill one, two or four bars at the current tempo. Fitting changes the track's pitch and speed together within two octaves. It replaces the selected clip with one sustained note at the sample root. Duplicate the clip first to keep a different performance.
+
+The Blood tempo estimator examines up to 24 seconds from the selection start. It measures changes in bass-weighted energy and compares the spacing of transients over several beats. It searches 60–200 BPM. Confidence reflects rhythmic agreement, without a statistical guarantee. Syncopation, silence and ambiguous subdivisions can produce a half-time or double-time estimate, or no estimate. Check by ear before changing the project tempo.
+
+## Shape the sound
+
+- **Instruments.** Blood generates kick, snare, clap, closed and open hats, percussion, rim, bass, acid, sub, pluck, keys, pad, lead, bell and noise. The sampler uses imported audio. Tracks can play chords of up to six notes per step. Up to 32 notes can overlap per lane before the oldest fades out.
+- **Channels.** Notes pass through a resonant low-pass filter, three bands of EQ, drive, a fader, the A/B or THRU route, pan and ducking. Step cutoff locks last until the next hit. Stereo chord spacing happens before track pan. Mute and solo also affect the sends.
+- **Returns.** Delay alternates sides every dotted eighth. Master Delay controls feedback. Reverb uses a seeded stereo impulse with a short pre-delay. Master Reverb controls its return. Pump ducks other voices when a kick plays.
+- **Master.** Sweep Filter below centre to remove high frequencies and above centre to remove bass. Master drive precedes output gain and a soft ceiling. The spectrum displays 48 logarithmic bands between 40 Hz and 16 kHz on standard devices. Blood applies a Hann window and FFT to the post-master waveform. The display shows smoothed peaks in a range of −72 to 0 dBFS.
+- **Arrangement.** Section envelopes set start and end values for gain, filter and crossfade. Blood interpolates each control at sixteenth-note boundaries. The browser schedules ramps between them on the audio clock. Song playback and song WAVs use these envelopes. A single scene uses the manual mixer settings.
+
+## Implementation and tests
+
+The Blood sources are in [dsp](dsp). The checked-in WebAssembly module runs without a compiler at playback time. [engine.mjs](public/audio/engine.mjs) connects the synthesis buffers and sample player to the same Web Audio graph for live playback and offline export. [capture.mjs](public/audio/capture.mjs) transfers PCM blocks from the audio thread during a live take. WAV export accepts up to 80,000 note starts per bounce and 50 million stereo frames. The browser also needs memory for decoded audio, scheduled notes and the output buffer. Render by scene or stem if memory is tight.
+
+From the repository root, run the following checks. Rebuilding requires a Blood toolchain. The Node tests run directly against the shipped module. The optional browser test needs Playwright and Chromium. Set CHROMIUM to your executable path if necessary.
+
+```sh
+sh downbeat/build.sh
+node --test downbeat/tests/audio.test.mjs
+node downbeat/tests/audio.browser.mjs
+```
+
+The browser suite starts a temporary local studio and exercises rendered audio, sample timing, automation, mixer isolation and actual AudioWorklet capture. Host scheduling, audio devices, resampling and codec implementations can vary across browsers. Compare timing, level and content instead of expecting byte-identical recordings across machines.

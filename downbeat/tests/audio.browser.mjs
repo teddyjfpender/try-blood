@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 const {chromium} = createRequire(import.meta.url)('playwright')
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
-  args: ['--autoplay-policy=no-user-gesture-required'],
+  args: ['--autoplay-policy=no-user-gesture-required','--disable-gpu'],
 })
 const home = mkdtempSync(join(tmpdir(), 'downbeat-audio-'))
 const server = spawn(process.execPath, ['server.mjs'], {
@@ -26,12 +26,14 @@ try {
   const url = (await lines.next()).value.split(' ')[1]
   const page = await browser.newPage()
   page.on('pageerror', error => console.error(error))
+  page.on('console', message => { if (message.type() === 'info') console.log(message.text()) })
   await page.goto(url + '/api/projects')
   const result = await page.evaluate(async () => {
     const {loadBlood, render} = await import('/sequence.mjs')
     const {createProject} = await import('/model.mjs')
     const {Engine, bounce, decodeSample} = await import('/audio/engine.mjs')
     const {wav} = await import('/audio/wav.mjs')
+    const {analyseTempo} = await import('/audio/analysis.mjs')
     const wasm = await loadBlood()
     const ctx = new AudioContext({sampleRate: 44100})
     await ctx.resume()
@@ -50,6 +52,7 @@ try {
     }
     const starts = {}
     for (const preset of ['pulse', 'fracture', 'haze', 'echo']) {
+      console.info('Rendering ' + preset)
       const p = createProject(preset)
       const {events, seconds} = render(p, 3)
       const start = performance.now()
@@ -57,11 +60,30 @@ try {
       starts[preset] = {
         ...stats(buffer.getChannelData(0)),
         right: stats(buffer.getChannelData(1)).rms,
+        detected: analyseTempo(wasm, buffer, {start:0,end:1}).bpm,
         durationError: Math.abs(buffer.duration - seconds),
         milliseconds: Math.round(performance.now() - start),
       }
     }
 
+    // A single held note crosses an entire automation section without
+    // retriggering. Its last quarter must reflect the new master settings.
+    console.info('Testing gain, crossfade and filter automation')
+    const song = createProject('empty')
+    Object.assign(song.tracks[0], {voice:'sub', bus:'A', delay:0, reverb:0})
+    const held = [{time:0, track:0, notes:[43], velocity:1, duration:2}]
+    const automate = async (automation) => {
+      song.arrangement = [{scene:0, bars:1, automation}]
+      const data = (await audio(song, held, 2, {song:true})).getChannelData(0)
+      return [stats(data,0,11025).rms, stats(data,77175).rms]
+    }
+    const gainCurve = await automate({gain:[0,1]})
+    song.master.crossfade = 1
+    const crossCurve = await automate({crossfade:[1,0]})
+    song.master.crossfade = 0
+    const filterCurve = await automate({filter:[0,1]})
+
+    console.info('Testing mixer and samples')
     const p = createProject('empty')
     const hit = {time:0,track:0,notes:[36],velocity:1,duration:0.25}
     const {tracks, master} = p
@@ -108,6 +130,7 @@ try {
     tracks[0].tune = 12
     const faster = await test({}, chopped)
 
+    console.info('Testing live capture')
     const engine = new Engine(ctx, wasm, p)
     await engine.prepare()
     const length = engine.sampleBuffer(0).length
@@ -122,7 +145,10 @@ try {
     tracks[0].voice = 'kick'
     tracks[0].tune = 0
     engine.update(p)
+    engine.automate({gain:0,filter:0,crossfade:0}, ctx.currentTime + 0.01)
+    engine.resetAutomation()
     const take = await engine.record({bits:24})
+    const bands = engine.spectrum()
     engine.play({...hit, time:ctx.currentTime + 0.05})
     while (take.elapsed < 0.45) await new Promise(resolve => setTimeout(resolve, 20))
     engine.stop()
@@ -138,6 +164,7 @@ try {
     await ctx.close()
     return {
       starts, muted, stem, solo, faded, cleanTail, wetTail,
+      gainCurve, crossCurve, filterCurve, bands:bands.length,
       live: stats(live.getChannelData(0)), duration: live.duration, channels: live.numberOfChannels,
       limited: limited.byteLength, cancelled: !discarded.active,
       decoded:decoded.length, length, active,
@@ -151,6 +178,10 @@ try {
     assert.ok(m.peak < 1 && m.rms > 0.025 && m.right > 0.025)
     assert.ok(m.durationError <= 1 / 44100)
   }
+  assert.equal(result.bands, 48)
+  assert.ok(result.gainCurve[1] > result.gainCurve[0] * 3)
+  assert.ok(result.crossCurve[1] > result.crossCurve[0] * 3)
+  assert.ok(result.filterCurve[1] < result.filterCurve[0] * 0.1)
   assert.equal(result.muted.peak, 0)
   assert.equal(result.solo.peak, 0)
   assert.equal(result.faded.peak, 0)

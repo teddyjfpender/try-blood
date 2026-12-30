@@ -474,3 +474,22 @@ dialog p { color:var(--soft); font-size:13px; line-height:1.55; margin:0 }
   .master { padding:7px 14px }
   #editor { height:196px }
 }
+#spectrum { flex:1; min-width:0; height:26px; margin:0 9px }
+.scene-title { padding:0 4px; font-family:var(--mono) }
+.scene-title svg { margin-right:3px }
+.part { grid-template-columns:30px 55px 1fr 92px minmax(72px,1fr) repeat(5,30px) }
+.envelope { background:#222329; border-radius:7px; padding:8px 12px }
+.envelope strong { font-size:14px }
+.envelope button { min-width:50px; min-height:26px; padding:4px 9px }
+.transport .armed.red:has(span) { padding:0 6px; gap:2px; font:11px var(--mono) }
+@media(max-width:1180px) {
+  .sample button { padding:5px; font-size:11px }
+  .sample .row { gap:5px; flex-wrap:wrap }
+}
+@media(max-width:725px) {
+  .scene-title { font-size:9px; padding:0 2px }
+  .scene-title svg { width:10px; margin:0 }
+  .part { grid-template-columns:20px 1fr 58px repeat(5,22px); gap:3px }
+  .transport:has(.elapsed) .tap { display:none }
+}
+.mic svg { color:var(--red) }

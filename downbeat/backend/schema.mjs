@@ -29,7 +29,10 @@ export function checkInput(value, schema, path = 'arguments') {
     }
     case 'array':
       if (!Array.isArray(value) || value.length < schema.minItems || value.length > schema.maxItems) {
-        fail(`must have ${schema.minItems} to ${schema.maxItems} entries`)
+        const count = schema.minItems === schema.maxItems
+          ? 'exactly ' + schema.minItems
+          : schema.minItems + ' to ' + schema.maxItems
+        fail(`must have ${count} entries`)
       }
       value.forEach((item, i) => checkInput(item, schema.items, path + '[' + i + ']'))
       break
