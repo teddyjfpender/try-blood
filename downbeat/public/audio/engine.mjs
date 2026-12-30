@@ -1,6 +1,7 @@
 import {room, Sources} from './source.mjs'
 import {Rack} from './rack.mjs'
 import {wav} from './wav.mjs'
+import {Recorder} from './recorder.mjs'
 export {decodeSample} from './source.mjs'
 
 function release({source, volume}, now) {
@@ -75,6 +76,15 @@ export class Engine {
     }
   }
 
+  async record(options) {
+    if (!this.live || this.recording?.active) throw new Error('A live audio session with no active recording is required.')
+    const recorder = new Recorder(this.ctx, this.analyser, () => {
+      if (this.recording === recorder) this.recording = null
+    }, options)
+    this.recording = recorder
+    return recorder.start()
+  }
+
   stop() {
     for (const voice of this.active) release(voice, this.ctx.currentTime)
     this.active.clear()
@@ -82,6 +92,8 @@ export class Engine {
   }
 
   dispose() {
+    this.recording?.cancel()
+    this.recording = null
     for (const voice of this.active) voice.source.stop()
     this.active.clear()
     this.rack.dispose()

@@ -1,7 +1,12 @@
 // Optional integration suite, separate from the dependency-free Node tests.
 // Playwright and Chromium are needed for a real Web Audio rendering graph.
 import {createRequire} from 'node:module'
-import {fileURLToPath} from 'node:url'
+import {spawn} from 'node:child_process'
+import {once} from 'node:events'
+import {mkdtempSync, rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {createInterface} from 'node:readline'
 import assert from 'node:assert/strict'
 
 const {chromium} = createRequire(import.meta.url)('playwright')
@@ -9,18 +14,19 @@ const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
   args: ['--autoplay-policy=no-user-gesture-required'],
 })
+const home = mkdtempSync(join(tmpdir(), 'downbeat-audio-'))
+const server = spawn(process.execPath, ['server.mjs'], {
+  cwd: new URL('../', import.meta.url),
+  env: {...process.env, DOWNBEAT_HOME:home, PORT:'0'},
+  stdio: ['ignore','pipe','inherit'],
+})
+
 try {
+  const lines = createInterface({input:server.stdout})[Symbol.asyncIterator]()
+  const url = (await lines.next()).value.split(' ')[1]
   const page = await browser.newPage()
-  await page.route('http://localhost/**', route => {
-    const name = new URL(route.request().url()).pathname
-    if (name === '/') return route.fulfill({body: '<!doctype html><title>Audio tests</title>', contentType:'text/html'})
-    if (!/^\/(audio\/)?[a-z]+\.(mjs|wasm)$/.test(name)) return route.abort()
-    return route.fulfill({
-      path: fileURLToPath(new URL('../public' + name, import.meta.url)),
-      contentType: name.endsWith('mjs') ? 'text/javascript' : 'application/wasm',
-    })
-  })
-  await page.goto('http://localhost/')
+  page.on('pageerror', error => console.error(error))
+  await page.goto(url + '/api/projects')
   const result = await page.evaluate(async () => {
     const {loadBlood, render} = await import('/sequence.mjs')
     const {createProject} = await import('/model.mjs')
@@ -111,10 +117,29 @@ try {
     engine.play({...chopped[0], time:ctx.currentTime + 1})
     engine.stop()
     const active = engine.active.size
+    // Run the stereo performance tap through a real AudioWorklet thread.
+    // Record a full transfer block plus a partial one in the same take.
+    tracks[0].voice = 'kick'
+    tracks[0].tune = 0
+    engine.update(p)
+    const take = await engine.record({bits:24})
+    engine.play({...hit, time:ctx.currentTime + 0.05})
+    while (take.elapsed < 0.45) await new Promise(resolve => setTimeout(resolve, 20))
+    engine.stop()
+    const recorded = await take.stop()
+    const live = await ctx.decodeAudioData(await recorded.arrayBuffer())
+    const capped = await new Promise((resolve, reject) => {
+      engine.record({seconds:0.09, onError:reject, onLimit:resolve}).catch(reject)
+    })
+    const limited = await (await capped.stop()).arrayBuffer()
+    const discarded = await engine.record()
+    discarded.cancel()
     engine.dispose()
     await ctx.close()
     return {
       starts, muted, stem, solo, faded, cleanTail, wetTail,
+      live: stats(live.getChannelData(0)), duration: live.duration, channels: live.numberOfChannels,
+      limited: limited.byteLength, cancelled: !discarded.active,
       decoded:decoded.length, length, active,
       front:stats(forward,0,1250).rms, forwardEnd:stats(forward,1500,2800).rms,
       back:stats(backward,1500,2800).rms, silent:stats(silentSlice).peak,
@@ -134,9 +159,19 @@ try {
   assert.equal(result.decoded, 44100)
   assert.equal(result.length, 44100)
   assert.equal(result.active, 0)
+  assert.ok(result.live.peak > 0.1 && result.duration > 0.4)
+  assert.equal(result.channels, 2)
+  assert.equal(result.limited, 44 + Math.ceil(44100 * 0.09) * 4)
+  assert.equal(result.cancelled, true)
   assert.ok(result.front > 0.025 && result.forwardEnd < 0.001)
   assert.ok(result.back > 0.025 && result.silent === 0)
   assert.ok(result.octave > 0.025 && result.octaveEnd < 0.001)
 } finally {
   await browser.close()
+  if (server.exitCode === null) {
+    const exited = once(server, 'exit')
+    server.kill()
+    await exited
+  }
+  rmSync(home, {recursive:true, force:true})
 }
