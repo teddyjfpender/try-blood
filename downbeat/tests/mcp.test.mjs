@@ -1,72 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { connect, session, silence } from './mcp-client.mjs'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Store, historyLimit } from '../backend/store.mjs'
 import { createProject } from '../public/model.mjs'
 import { exportMidi } from '../public/midi.mjs'
 import { render } from '../public/sequence.mjs'
-
-function session(t) {
-  const home = mkdtempSync(join(tmpdir(), 'downbeat-test-'))
-  const children = []
-  t.after(async () => {
-    for (const proc of children) {
-      if (proc.exitCode !== null) continue
-      const stopped = once(proc, 'exit')
-      proc.kill()
-      await stopped
-    }
-    rmSync(home, { recursive: true, force: true })
-  })
-  function run(script) {
-    const proc = spawn(process.execPath, [script], {
-      cwd: new URL('../', import.meta.url),
-      env: { ...process.env, DOWNBEAT_HOME: home, PORT: '0' },
-      stdio: ['pipe', 'pipe', 'inherit']
-    })
-    children.push(proc)
-    const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]()
-    return {
-      write: line => proc.stdin.write(line + '\n'),
-      read: async () => (await lines.next()).value
-    }
-  }
-  return { run, home }
-}
-
-async function connect(run) {
-  const { write, read } = run('mcp.mjs')
-  let serial = 0
-  async function rpc(method, params) {
-    const id = String(++serial)
-    write(JSON.stringify({ jsonrpc: '2.0', method, id, params }))
-    const response = JSON.parse(await read())
-    assert.equal(response.jsonrpc, '2.0')
-    assert.equal(response.id, id)
-    return response
-  }
-  async function call(name, args, errorStatus) {
-    const response = await rpc('tools/call', { name, arguments: args })
-    assert.ok(response.result, JSON.stringify(response.error))
-    const { structuredContent, content, isError } = response.result
-    assert.deepEqual(structuredContent, JSON.parse(content[0].text))
-    assert.equal(isError, Boolean(errorStatus), content[0].text)
-    if (errorStatus) assert.equal(structuredContent.status, errorStatus)
-    return structuredContent
-  }
-  const { result } = await rpc('initialize', {
-    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' }
-  })
-  assert.equal(result.protocolVersion, '2025-11-25')
-  assert.ok(result.capabilities.tools)
-  write('{"jsonrpc":"2.0","method":"notifications/initialized"}')
-  return { rpc, call, read, write }
-}
 
 test('stdio discovery, notifications, malformed requests and tool errors', { timeout: 15000 }, async t => {
   const { rpc, call, write, read } = await connect(session(t).run)
@@ -180,7 +121,7 @@ test('browser API and separate MCP process share live, revision-checked edits', 
   assert.equal((await write(projects, 'POST', { project: { version: 1 } })).status, 400)
   const project = createProject('empty')
   project.tracks[7].sample = {
-    data: 'data:audio/wav;base64,UklGRg==', name: 'Fixture', start: 0, end: 1, reverse: false, root: 60
+    data: silence(256), name: 'Fixture', start: 0, end: 1, reverse: false, root: 60
   }
   const created = await write(projects, 'POST', { project })
   assert.equal(created.status, 201)
@@ -227,13 +168,22 @@ test('browser API and separate MCP process share live, revision-checked edits', 
   if (!browser.ok) assert.equal(browser.status, 409)
   if (agent.result.isError) assert.equal(agent.result.structuredContent.status, 409)
   assert.equal((await call('inspect_project', { id })).revision, 3)
+  const minimal = await fetch(route, {
+    method: 'PUT', body: JSON.stringify({ project, revision: 3 }),
+    headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' }
+  })
+  assert.equal(minimal.headers.get('preference-applied'), 'return=minimal')
+  const meta = await minimal.json()
+  assert.equal(meta.revision, 4)
+  assert.equal(meta.project, undefined)
+  assert.deepEqual((await (await fetch(route)).json()).project, project)
 })
 
 test('history pruning retains shared samples and survives reopening', t => {
   const { home } = session(t)
   const store = new Store(home)
   const project = createProject('empty')
-  const sample = { data: 'data:audio/wav;base64,AA==', name: 'Fixture', start: 0, end: 1, root: 60, reverse: false }
+  const sample = { data: silence(32), name: 'Fixture', start: 0, end: 1, root: 60, reverse: false }
   project.tracks[0].sample = sample
   const { id } = store.save(project, 'browser')
   const fork = store.save(project, 'agent')
@@ -245,4 +195,33 @@ test('history pruning retains shared samples and survives reopening', t => {
   const reopened = new Store(home)
   assert.deepEqual(reopened.read(fork.id).project.tracks[0].sample, sample)
   reopened.close()
+})
+
+test('compact PUTs retain only matching audio and enforce the reconstructed size limit', t => {
+  const { home } = session(t)
+  const store = new Store(home)
+  try {
+    const project = createProject('empty')
+    const data = silence(1966080) // just over 5 MiB as a data URL
+    for (const lane of project.tracks.slice(0, 3)) {
+      lane.sample = { name: 'Clip', data, start: 0, end: 1, root: 60, reverse: false }
+    }
+    const { id } = store.save(project, 'browser')
+    for (const lane of project.tracks.slice(0, 3)) lane.sample.data = null
+    project.tracks[2].sample.start = 0.25
+    const meta = store.save(project, 'browser', id, 1, true)
+    assert.equal(meta.project, undefined)
+    const saved = store.read(id)
+    assert.equal(saved.project.tracks[2].sample.start, 0.25)
+    assert.equal(saved.project.tracks[2].sample.data, data)
+    assert.throws(() => store.save(project, 'browser', id, 1, true), { status: 409 })
+    assert.throws(() => store.save(project, 'browser', id, 2), { status: 400 })
+    project.tracks[3].sample = { ...project.tracks[0].sample }
+    assert.throws(() => store.save(project, 'browser', id, 2, true), /No saved sample/)
+    project.tracks[3].sample.data = silence(393216) // another 1 MiB
+    assert.throws(() => store.save(project, 'browser', id, 2, true), /16 MiB/)
+    assert.equal(store.history(id)[0].revision, 2)
+  } finally {
+    store.close()
+  }
 })

@@ -12,6 +12,7 @@ const contentTypes = new Map(Object.entries({
   '.mjs': 'text/javascript; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.wasm': 'application/wasm',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
@@ -59,14 +60,19 @@ function update(client, projects) {
   }
 }
 
+let lastVersion
 const poll = setInterval(() => {
   if (!clients.size) return
   try {
+    const version = store.version()
+    if (version === lastVersion) return
     const projects = store.list()
+    let delivered = true
     for (const client of clients) {
-      if (client.res.writableNeedDrain) continue
-      update(client, projects)
+      if (client.res.writableNeedDrain) delivered = false
+      else update(client, projects)
     }
+    if (delivered) lastVersion = version
   } catch (error) {
     console.error('Project refresh failed', error)
   }
@@ -105,8 +111,19 @@ async function api(req, res, path) {
       return send(res, 200, store.read(id))
     }
     if (req.method === 'PUT' && !history) {
-      const { project, revision } = await readInput(req)
-      return send(res, 200, store.save(project, 'browser', id, revision))
+      const { project, revision, reuseSamples = false } = await readInput(req)
+      const minimal = req.headers.prefer === 'return=minimal'
+      if (typeof reuseSamples !== 'boolean' || (reuseSamples && !minimal)) {
+        throw new ProjectError(400, 'Sample reuse requires a compact PUT')
+      }
+      const record = store.save(project, 'browser', id, revision, reuseSamples)
+      // The browser already has the sample data it just saved. Avoid echoing
+      // up to 16 MiB on every edit while retaining the normal API by default.
+      if (minimal) {
+        res.setHeader('Preference-Applied', 'return=minimal')
+        delete record.project
+      }
+      return send(res, 200, record)
     }
   }
   throw new ProjectError(404, 'Unknown project endpoint')
@@ -145,7 +162,7 @@ const server = createServer(async (req, res) => {
     const { host, origin } = req.headers
     const port = req.socket.localPort
     const suffix = port === 80 ? '' : ':' + port
-    if (![ '127.0.0.1' + suffix, 'localhost' + suffix ].includes(host) ||
+    if (!['127.0.0.1' + suffix, 'localhost' + suffix].includes(host) ||
         (origin !== undefined && origin !== 'http://' + host)) {
       throw new ProjectError(403, 'Use the local Downbeat origin')
     }
