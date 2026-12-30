@@ -339,23 +339,35 @@ function selectLanes(song) {
 
 // Recover evenly spaced subdivisions before rounding onsets to sixteenths.
 // Stay conservative around chords and tuplets that span multiple steps.
-function ratchet(song, notes, first) {
+function ratchet(song, notes, first, index) {
   const head = notes[first]
   const next = notes[first + 1]
   if (!next || next.pitch !== head.pitch) return 1
   const width = song.ppq / 4
-  const count = Math.round(width / (next.start - head.start))
-  if (count < 2 || count > 8 || first + count > notes.length) return 1
-  let dynamics = false
-  for (let i = 1; i < count; i++) {
-    const hit = notes[first + i]
-    if (hit.pitch !== head.pitch || Math.abs(hit.start - head.start - width * i / count) > 1)
-      return 1
-    if (Math.abs(hit.velocity - head.velocity * (1 - 0.34 * i / count)) > 1 ||
-        Math.abs((hit.end - hit.start) - (head.end - head.start)) > 1) dynamics = true
+  const spacing = next.start - head.start
+  // Swing can lengthen even steps or shorten odd ones by up to 37.5%.
+  // Accept a swung group only when its spacing AND velocity envelope match.
+  for (let count = 2; count <= 8 && first + count <= notes.length; count++) {
+    if (Math.abs(spacing - width / count) > 1 + 0.375 * width / count) continue
+    const tail = notes[first + count - 1]
+    const interval = (tail.start - head.start) / (count - 1)
+    let aligned = true, decay = true, straight = true
+    for (let i = 1; i < count; i++) {
+      const hit = notes[first + i]
+      const delta = hit.start - head.start
+      if (hit.pitch !== head.pitch || Math.abs(delta - interval * i) > 1) aligned = false
+      if (Math.abs(delta - width * i / count) > 1) straight = false
+      if (Math.abs(hit.velocity - head.velocity * (1 - 0.34 * i / count)) > 1) decay = false
+    }
+    if (!aligned || interval <= 0) continue
+    if (!straight) {
+      if (!decay || head.velocity < 20 || (interval < width / count) !== (index % 2 === 1)) continue
+      song.warnings.add('Swing on ratchets was approximated by shifting the group.')
+    }
+    if (!decay) song.warnings.add('Fast repeated notes use the sequencer’s ratchet envelope.')
+    return count
   }
-  if (dynamics) song.warnings.add('Fast repeated notes use the sequencer’s ratchet envelope.')
-  return count
+  return 1
 }
 
 function writeLane(song, lane, track, bars) {
@@ -373,7 +385,7 @@ function writeLane(song, lane, track, bars) {
   }, lane.mix)
   const steps = Array(bars * 16).fill(null)
   for (let i = 0; i < lane.notes.length; i++) {
-    const { start, end, pitch, velocity } = lane.notes[i]
+    const { start, pitch, velocity } = lane.notes[i]
     const position = start * 4 / song.ppq
     if (position >= steps.length) break
     const index = Math.min(steps.length - 1, Math.round(position))
@@ -381,9 +393,11 @@ function writeLane(song, lane, track, bars) {
     // bit-identical even hundreds of bars apart for loop detection to work.
     const offset = (start * 4 - index * song.ppq) / song.ppq
     const shift = clamp(offset, -0.45, 0.45)
-    const repeat = steps[index] ? 1 : ratchet(song, lane.notes, i)
+    const repeat = steps[index] ? 1 : ratchet(song, lane.notes, i, index)
     i += repeat - 1
-    const duration = (end - start) * 4 * repeat / song.ppq
+    // Retriggering the pitch may have cut the earlier gates short.
+    const tail = lane.notes[i]
+    const duration = (tail.end - tail.start) * 4 * repeat / song.ppq
     const gate = clamp(duration, 0.1, repeat === 1 ? 64 : 1)
     if (shift !== offset || gate !== duration)
       song.warnings.add('Some note offsets or gates were clipped to the step limits.')

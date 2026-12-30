@@ -225,3 +225,19 @@ test('All Notes Off honours the pedal while All Sound Off cuts immediately', () 
   assert.deepEqual(hits.map(s => s.gate), [2,1])
   assert.deepEqual(warnings, [])
 })
+
+test('swing moves a ratchet group without merging its individual hits into the next step', () => {
+  const p = createProject('empty')
+  p.swing = 0.36
+  const steps = p.scenes[0].clips[2].steps
+  steps[0] = step(42, {repeat:2})
+  steps[3] = step(42, {repeat:3})
+  steps[4] = step(42)
+  const {project:q, warnings} = importMidi(encode(p))
+  const hats = q.scenes[0].clips[0].steps
+  assert.equal(hats[0].repeat, 2)
+  assert.equal(hats[3].repeat, 3)
+  assert.equal(hats[4].repeat, 1)
+  assert.equal(render(q).events.length, render(p).events.length)
+  assert.match(warnings.join(' '), /Swing on ratchets/)
+})

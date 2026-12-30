@@ -20,7 +20,7 @@ The importer uses the opening tempo, rounded to 60–200 BPM, and maps beats int
 | Material | How it fits the editor |
 | --- | --- |
 | Instruments | Source track and channel identify a part. Channel 10 splits by drum family. If there are more than eight parts, the core beat and busiest parts take priority. |
-| Timing | Each onset snaps to a sixteenth with a signed offset up to 0.45 steps. Gate length ranges from 0.1 to 64 steps. Some fast repeated notes become ratchets. |
+| Timing | Each onset snaps to a sixteenth with a signed offset up to 0.45 steps. Gate length ranges from 0.1 to 64 steps. Fast repeated notes can become ratchets. A swung group keeps its start and uses equal subdivisions. |
 | Chords | Up to six pitches share an onset, gate and velocity. |
 | Phrases | Each clip can hold four bars. Repeating lanes collapse independently, so a short rhythm can accompany a longer phrase. |
 | Arrangement | Eight distinct scenes can fill up to 64 sections and 256 bars. The importer tries several phrase lengths to fit exact repeats. |
